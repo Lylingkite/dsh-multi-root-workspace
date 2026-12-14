@@ -10,7 +10,7 @@ const bodies=new Map([[primary+'/README.md',{text:'# 手工 README\r\n',version:
 const basenameOf = p => p.replace(/\\/g,'/').split('/').filter(Boolean).at(-2) ?? 'fixture';
 const volatileWrite=Symbol.for('cosmokit.volatile.write');
 const raw={workspaces:{a:{primary,roots:[extra],descriptions:[{path:extra,text:'legacy'}]}},documentModel:'route/model'};
-let config=Config['~standard'].validate(raw).value, command, context, relationsContext, preStep, sessionEvent, calls=0;
+let config=Config['~standard'].validate(raw).value, command, context, relationsContext, preStep, sessionEvent, calls=0, duringWorkspaceGeneration;
 const fs={sandboxMode:'workspace-write',resolve:async p=>p,processPath:p=>p,contains:(a,b)=>a===b||b.startsWith(a+'/'),
   stat:async p=>entries.has(p)?{type:'directory'}:(entries.has(p.slice(0,p.lastIndexOf('/')))?{type:'file',version:bodies.get(p)?.version}:undefined),
   lstat:async p=>entries.has(p)?{type:'directory'}:([...entries].some(([d,list])=>list.some(n=>p===d+'/'+n))?{type:'file',version:bodies.get(p)?.version}:undefined),
@@ -35,11 +35,12 @@ const fs={sandboxMode:'workspace-write',resolve:async p=>p,processPath:p=>p,cont
   }};
 const llm={listProviders:()=>[{id:'route'}],async *stream(request){calls++;const payload=JSON.parse(request.messages[0].content[0].text);
   if (payload.task==='Write DSH-WORKSPACE.md') {
+    duringWorkspaceGeneration?.();
     // The workspace prompt summarises every project in one document.
     assert.ok(Array.isArray(payload.projects) && payload.projects.length);
     assert.equal(payload.projects[0].role,'primary');
     for (const project of payload.projects) assert.ok(project.facts && typeof project.facts.ecosystem==='string');
-    yield {type:'text-delta',text:'# 工作区\n\n## 工作区概览\n说明\n\n## 项目一览\n| 项目 | 角色 |\n| --- | --- |\n' + payload.projects.map(p=>'| '+p.name+' | '+p.role+' |').join('\n') + '\n\n## 项目详情\n' + payload.projects.map(p=>'### '+p.name+'\n内容').join('\n\n') + '\n\n## 未确认项\n无'};
+    yield {type:'text-delta',text:'# 工作区\n\n## 快速导航\n| 项目 | 角色 |\n| --- | --- |\n' + payload.projects.map(p=>'| '+p.name+' | '+p.role+' |').join('\n') + '\n\n## 项目与目录索引\n' + payload.projects.map(p=>'### '+p.name+'\n内容').join('\n\n') + '\n\n## 待核实索引\n无'};
     yield {type:'finish',reason:{kind:'stop'}};
     return;
   }
@@ -79,6 +80,9 @@ agent.ctx.sandboxPolicy.resolve=()=>({mode:'workspace-write',workspaceRoot:'/wor
 // The primary folder produces the single workspace document, which then shows up
 // in the model's document list.
 await preStep({agent},()=>{});
+assert.equal(calls,spent,'opening a session without an index never scans or calls the model');
+assert.ok(!bodies.has(primary+'/DSH-WORKSPACE.md'));
+await call('generate-document',{path:primary});
 for (let i=0;i<60 && !bodies.has(primary+'/DSH-WORKSPACE.md');i++) await new Promise(resolve=>setImmediate(resolve));
 if(!bodies.has(primary+'/DSH-WORKSPACE.md')) console.error('DEBUG overviewError:', JSON.stringify((await call('documents')).overviewError), 'files:',[...bodies.keys()]);
 assert.ok(bodies.has(primary+'/DSH-WORKSPACE.md'),'the workspace document is written into the primary folder');
@@ -88,54 +92,31 @@ emit('turn/start',{turn:10});
 emit('user/message',{role:'user',source:{kind:'goal'},content:[{type:'text',text:'main 负责生成任务'}]},12);
 emit('user/message',{role:'user',source:{kind:'user'},content:[{type:'text',text:'api 调用 main 的订单接口'}]},13);
 emit('turn/end',{turn:10,reason:{kind:'completed'}});
-// A chat turn may have backfilled the workspace overview already; preview must
-// still leave every document byte-identical.
-const snapshot=()=>JSON.stringify([...bodies].map(([k,v])=>[k,v.text]).sort());
-// A chat turn backfills missing per-folder notes and the workspace index in the
-// background; let that settle so the preview assertion below is not racing it.
-const settle=async()=>{
-  let previous=null;
-  for (let i=0;i<80;i+=1) {
-    const now=JSON.stringify([...bodies].map(([k,v])=>[k,v.text]).sort());
-    if (now===previous) return now;
-    previous=now;
-    await new Promise(resolve=>setImmediate(resolve));
-  }
-  return previous;
-};
-await settle();
-const beforePreview=new Map([...bodies].map(([k,v])=>[k,v.text]));
-const pending=(await call('document-proposals')).items;
-assert.equal(pending.length,1);
-const proposalId=pending[0].id;
-assert.equal((await run('apply-document-proposal',{proposalId,token:'forged'})).kind,'error');
-const priorState=snapshot();
-const preview=await call('preview-document-proposal',{proposalId});
-assert.equal(snapshot(),priorState,'preview never writes');
-// A proposal touches exactly one file: the workspace document.
-assert.deepEqual(preview.changes.map(c=>c.path),[primary+'/DSH-WORKSPACE.md']);
-assert.ok(preview.changes.every(c=>c.diff.includes('api 调用 main')));
-const local=bodies.get(primary+'/DSH-WORKSPACE.md');
-bodies.set(primary+'/DSH-WORKSPACE.md',{text:local.text+'\n用户补充\n',version:'2'});
-const staleState=bodies.get(primary+'/DSH-WORKSPACE.md').text;
-assert.match((await run('apply-document-proposal',{proposalId,token:preview.token})).text,/被修改/);
-assert.equal(bodies.get(primary+'/DSH-WORKSPACE.md').text,staleState,'a stale preview writes nothing');
-const updated=await call('preview-document-proposal',{proposalId});
-assert.deepEqual((await call('apply-document-proposal',{proposalId,token:updated.token})).applied,preview.changes.map(c=>c.path));
-assert.match(bodies.get(primary+'/DSH-WORKSPACE.md').text,/用户补充/);
-assert.equal(bodies.get(primary+'/README.md').text,'# 手工 README\r\n');
+// Capturing ordinary completed dialogue is local only: no extraction or write.
+const afterGeneration=calls;
+const originalDialogue=bodies.get(primary+'/DSH-WORKSPACE.md');
+await preStep({agent},()=>{});
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(calls,afterGeneration,'ordinary chat/turn-end never calls the note model');
+assert.equal(bodies.get(primary+'/DSH-WORKSPACE.md'),originalDialogue);
 assert.deepEqual((await call('document-proposals')).items,[]);
+// Preserve externally handwritten text through later explicit regeneration.
+bodies.set(primary+'/DSH-WORKSPACE.md',{text:originalDialogue.text+'\n用户补充\n',version:'2'});
+assert.equal(bodies.get(primary+'/README.md').text,'# 手工 README\r\n');
 const row=await call('get');await call('save',{primary,roots:[extra],revision:row.revision});assert.equal(config.workspaces.a.descriptions[0].text,'legacy');
 // Adding a folder regenerates the single workspace document in the primary
 // folder: the new project is summarized inside it, and no extra file appears.
 const added='/work/orders';
-entries.set(added,['package.json']);
+entries.set(added,['package.json','README.md']);
+bodies.set(added+'/README.md',{text:'本项目负责订单接入。\n本服务调用 api 的接口。\n可能处理退款。',version:'1'});
 const previousOverview=bodies.get(primary+'/DSH-WORKSPACE.md').text;
 const beforeAdd=await call('get');
+const beforeSaveCalls=calls;
 await call('save',{primary,roots:[extra,added],revision:beforeAdd.revision});
-for (let i=0; i<80 && !bodies.get(primary+'/DSH-WORKSPACE.md').text.includes('orders'); i++) {
-  await new Promise(resolve=>setImmediate(resolve));
-}
+assert.equal(calls,beforeSaveCalls,'editing roots does not regenerate');
+assert.match(bodies.get(primary+'/DSH-WORKSPACE.md').text,/### orders/,'save immediately supplements the index');
+const enriched=bodies.get(primary+'/DSH-WORKSPACE.md').text;
+assert.match(enriched,/本项目负责订单接入/);assert.match(enriched,/本服务调用 api/);assert.doesNotMatch(enriched,/可能处理退款/);
 const status=await call('documents');
 assert.equal(status.overview, primary+'/DSH-WORKSPACE.md');
 assert.deepEqual(status.documents.map(row=>[row.path,row.included]), [[primary,true],[extra,true],[added,true]]);
@@ -148,11 +129,21 @@ await call('documents');
 assert.match(bodies.get(primary+'/DSH-WORKSPACE.md').text,/orders/,'the new project is summarized');
 assert.ok(bodies.get(primary+'/DSH-WORKSPACE.md').text.includes('用户补充'),'user text outside the managed block survives regeneration');
 assert.ok(!bodies.has(added+'/DSH-WORKSPACE.md'),'no document is written into an additional folder');
+await call('save',{primary,roots:[extra],revision:(await call('get')).revision});
+assert.deepEqual((await call('documents')).orphanProjects,['orders']);
+assert.equal(bodies.get(status.overview).text,enriched);
 const unchanged=await call('get');
 await call('save',{primary,roots:[extra,added],revision:unchanged.revision});
 await preStep({agent},()=>{});
 const settled=calls;
-assert.ok(settled>=2,'saving the same list and later turns do not rescan');
+assert.ok(settled>=1,'initial generation happened');
+await preStep({agent},()=>{});
+assert.equal(calls,settled,'existing index is reused without scanning');
+assert.match(context.text({agent}),/quick navigation/,'navigation is injected');
+const fresh={...agent,id:'fresh-index-chat',session:{header:{cwd:primary}}};
+await preStep({agent:fresh},()=>{});
+assert.equal(calls,settled,'new session also reuses existing index');
+assert.match(context.text({agent:fresh}),/快速导航/);
 const refMessage={id:'human',role:'user',source:{kind:'user'},content:[{type:'text',text:'检查 @/work/main/'}]};
 const refsDecision={kind:'enter',messages:[refMessage]};
 assert.equal(await preStep({agent,messages:[refMessage],turn:11},()=>refsDecision),refsDecision);
@@ -193,8 +184,13 @@ assert.doesNotMatch(relationsContext.text({agent:newAgent}),/只读接口/);
 // queue-document must await the async WSL workspace shape before reading roots.
 assert.equal((await run('queue-document',{path:'/nowhere'})).kind,'error');
 assert.ok(!/is not iterable/.test((await run('queue-document',{path:primary})).text||''));
-const queued=await call('queue-document',{path:extra});
-assert.equal(queued.queued,true);
+for(let i=0;i<100;i++){
+  const rows=(await call('documents')).baselines;
+  if(rows.every(r=>r.state!=='pending'&&r.state!=='scanning'))break;
+  await new Promise(resolve=>setImmediate(resolve));
+}
+assert.ok((await call('documents')).baselines.every(r=>r.state==='ready'),'explicit background generation finished');
+assert.equal((await run('queue-document',{path:extra})).kind,'error','additional roots never get their own scan jobs');
 // A workspace record without a roots array must not throw during backfill.
 entries.set('/work/solo',[]);
 const soloWorkspace={id:'solo',path:'/work/solo',sessionIds:['solo-chat']};
@@ -235,6 +231,37 @@ agent.ctx.sandboxPolicy.resolve=()=>({mode:'workspace-write',workspaceRoot:'/wor
   const generated = await call('generate-document',{path:primary});
   assert.equal(generated.document,primary+'/DSH-WORKSPACE.md');
   assert.notEqual(generated.document,primary+'/README.md','a README never stands in for the document');
+}
+// A concurrent human edit during the model call must never be overwritten.
+{
+  const path=primary+'/DSH-WORKSPACE.md';
+  duringWorkspaceGeneration=()=>{
+    const current=bodies.get(path);
+    bodies.set(path,{text:current.text+'\n并发人工编辑\n',version:String(Number(current.version)+1)});
+  };
+  const result=await run('generate-document',{path:primary});
+  assert.equal(result.kind,'error');assert.match(result.text,/扫描期间已变化/);
+  assert.match(bodies.get(path).text,/并发人工编辑/);
+  duringWorkspaceGeneration=undefined;
+}
+// Read-only chats still inherit existing navigation; explicit generation refuses
+// before any model work and never broadens permissions.
+{
+  agent.ctx.sandboxPolicy.resolve=()=>({mode:'read-only',workspaceRoot:primary});
+  const before=calls;
+  const fresh={...agent,id:'readonly-chat',session:{header:{cwd:primary}}};
+  await preStep({agent:fresh},()=>{});
+  assert.match(context.text({agent:fresh}),/快速导航/);
+  const result=await run('generate-document',{path:primary});
+  assert.equal(result.kind,'error');assert.match(result.text,/只读/);
+  assert.equal(calls,before);
+  agent.ctx.sandboxPolicy.resolve=()=>({mode:'workspace-write',workspaceRoot:'/work'});
+}
+// Cancellation propagates as an error rather than reporting an unwritten index.
+{
+  const control=new AbortController();control.abort();
+  const result=await command.handler({agent,signal:control.signal,rawInput:JSON.stringify({action:'generate-document',workspaceId:'a',path:primary})});
+  assert.equal(result.kind,'error');
 }
 // Native settings: schema exposes only documentModel as volatile live field and
 // preserves unschematized workspace config verbatim.

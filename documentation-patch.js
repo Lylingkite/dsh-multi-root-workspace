@@ -359,6 +359,26 @@ function stripLegacyWorkspaceIndex(text) {
   return header[1] ? header[1] + (next ? detectEol(text) + next : '') : next;
 }
 
+/** Refuse an append-only second index before scanning or paying for a model.
+ * Exact plugin-authored legacy scaffolding may migrate; free-form user content
+ * is never deleted, merged by guesswork, or silently adopted. */
+export function assertWorkspaceGenerationTarget(projectId,existing){
+  const retained=stripLegacyWorkspaceIndex(String(existing??''));
+  if(!retained.replace(/^\uFEFF/u,'').trim())return retained;
+  const scan=scanManagedBlocks(retained);
+  if(scan.issues.length){
+    if(scan.issues.every(i=>i.code==='HASH_MISMATCH'))throw new Error('现有说明校验不一致，请检查外部修改；未扫描、未重新生成。');
+    throw new Error('现有托管锚点异常，未重新生成。');
+  }
+  const current=scan.blocks.find(row=>row.projectId===projectId&&row.sectionKey==='workspace');
+  if(!current)throw new Error('已有手写或非本工作区说明，不能追加第二套索引。请先显式合并为单一索引；原文未改动。');
+  const outside=retained.slice(0,current.beginStart)+retained.slice(current.endEnd);
+  const indexes=[...outside.matchAll(/^## (快速导航|项目与目录索引|文件与主题索引|跨项目关系|待核实索引)(?:[ \t（(]|$)/gm)];
+  if(indexes.length)throw new Error('现有文件包含手写索引和托管索引两套结构。请先显式合并，不能再生成第三套或删除人工内容。');
+  if(/<!--\s*dsh-knowledge:/iu.test(current.content))throw new Error('说明已含确认的增量知识，不能整段重新生成覆盖。请使用增量更新或精简，保留已确认条目。');
+  return retained;
+}
+
 /**
  * Merge freshly generated document text with an existing file: the generated
  * body becomes the managed block, and any text the user wrote outside it is
@@ -366,13 +386,13 @@ function stripLegacyWorkspaceIndex(text) {
  */
 export function mergeGenerated(projectId, sectionKey, generated, existing) {
   const block = wrapManagedBlock(projectId, sectionKey, String(generated).replace(/\s+$/u, ''));
-  if (sectionKey === 'workspace' && existing) existing = stripLegacyWorkspaceIndex(existing);
+  if(sectionKey==='workspace')existing=assertWorkspaceGenerationTarget(projectId,existing);
   if (!existing) return block + '\n';
   if (existing === '\uFEFF') return existing + '\n' + block + '\n';
   const scan = scanManagedBlocks(existing);
   const current = scan.blocks.find(row => row.projectId === projectId && row.sectionKey === sectionKey);
   if (!current) {
-    // First regeneration over a hand-written file: append, never discard.
+    // Non-workspace legacy documents retain their old append contract.
     return existing.replace(/\s+$/u, '') + '\n\n' + block + '\n';
   }
   return applyPatch(existing, { projectId, sectionKey, content: String(generated).replace(/\s+$/u, '') }).text;
@@ -396,11 +416,44 @@ export function workspaceProjectSections(text, projectId) {
     const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)\s*$/u.exec(line);
     if (heading) {
       const label = heading[2].replace(/\s+#+$/u,'').replace(/^\d+[.、．)）]\s*/u,'').trim();
-      if (heading[1].length <= 2) { inDetails = heading[1] === '##' && label === '项目详情'; name = ''; }
+      if (heading[1].length <= 2) { inDetails = heading[1] === '##' && ['项目详情','项目与目录索引','项目与目录索引（冷区）'].includes(label); name = ''; }
       if (heading[1] === '###') name = inDetails ? label.replace(/^(`|\*\*)(.+)\1$/u,'$2') : '';
       continue;
     }
     if (name && line.trim() && !/^\s*<!--/u.test(line)) names.add(name);
   }
   return names;
+}
+
+// Insert only folder facts the registry actually knows. Do not infer duties or
+// dependencies from a directory name or regenerate any existing paragraphs.
+export function supplementFolders(text,projects,notes=new Map()){
+  const scan=scanManagedBlocks(text);
+  const blocks=scan.blocks.filter(b=>b.sectionKey==='workspace');
+  if(scan.issues.length||blocks.length>1||scan.blocks.length&&!blocks.length)throw Error('索引标记异常，未修改原文。');
+  const block=blocks[0];
+  if(block&&block.projectId!==projects[0].id)throw Error('索引归属与主目录不一致。');
+  const body=block?.content??text,eol=block?.eol??scan.eol;
+  const names=new Set();let details=false,seen=false,end=body.length,fence=null,comment=false;
+  for(const m of body.matchAll(/[^\r\n]+|\r\n|[\r\n]/gu)){
+    const line=m[0].replace(/^\uFEFF/u,'');
+    const f=/^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+    if(fence){if(f&&f[1][0]===fence[0]&&f[1].length>=fence.length&&!f[2].trim())fence=null;continue;}
+    if(comment){if(line.includes('-->'))comment=false;continue;}
+    if(/^\s*<!--/u.test(line)){comment=!line.includes('-->');continue;}
+    if(f){fence=f[1];continue;}
+    const h=/^ {0,3}(#{1,3})[ \t]+(.+?)\s*$/u.exec(line);if(!h)continue;
+    const label=h[2].replace(/\s+#+$/u,'').replace(/^\d+[.、．)）]\s*/u,'').trim();
+    if(h[1].length<=2){if(details)end=m.index;details=h[1]==='##'&&/^(项目详情|项目与目录索引(?:（冷区）)?)$/u.test(label);if(details&&seen)throw Error('找到多个项目索引，未修改原文。');seen||=details;}
+    else if(details)names.add(label.replace(/^(`|\*\*)(.+)\1$/u,'$2'));
+  }
+  const added=projects.slice(1).filter(p=>!names.has(p.name));if(!added.length)return text;
+  if(fence||comment||new Set(projects.map(p=>p.name)).size!==projects.length||projects.some(p=>/[\x00-\x1f<>`]/u.test(p.path)))throw Error('目录名称有歧义或 Markdown 结构未闭合，未修改原文。');
+  const insert=eol+(!seen?'## 项目与目录索引'+eol+eol:'')+added.map(p=>'### '+p.name+eol+eol+['目录：`'+p.path+'`',...(notes.get(p.id)??[])].join(eol+eol)+eol).join(eol)+eol;
+  const next=body.slice(0,end)+insert+body.slice(end);
+  if(!block)return next;
+  // Update only the checksum field and insert bytes; never reserialize the block.
+  const marker=text.slice(block.beginStart,block.beginEnd).replace('hash="'+block.hash+'"','hash="'+computeHash(next)+'"');
+  const out=text.slice(0,block.beginStart)+marker+text.slice(block.beginEnd,block.contentStart)+next+text.slice(block.contentEnd);
+  if(scanManagedBlocks(out).issues.length)throw Error('补录后校验失败，未修改原文。');return out;
 }

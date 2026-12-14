@@ -152,7 +152,7 @@ elif action=='readDocument':
  except OSError: out={'exists':False}
  else:
   try:
-   try: fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=dfd)
+   try: fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=dfd)
    except FileNotFoundError: out={'exists':False}
    else:
     try:
@@ -177,9 +177,10 @@ elif action=='replaceDocument':
    if not part: continue
    child=os.open(part,flags,dir_fd=parent)
    os.close(parent); parent=child
-  try: fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=parent)
+  try: fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
   except FileNotFoundError: raise ValueError('document missing')
   try:
+   if not stat.S_ISREG(os.fstat(fd).st_mode): raise ValueError('not a regular file')
    current=os.read(fd,262144)
   finally: os.close(fd)
   if hashlib.sha256(current).hexdigest()!=expected: raise ValueError('document changed')
@@ -238,32 +239,40 @@ elif action=='scan':
  manifests={'package.json','pyproject.toml','requirements.txt','cargo.toml','go.mod','pom.xml','build.gradle','build.gradle.kts','composer.json','gemfile','tsconfig.json','docker-compose.yml','compose.yaml','dockerfile','makefile','cmakelists.txt'}
  code_ext=re.compile(r'\.(?:js|mjs|cjs|jsx|ts|tsx|py|go|rs|java|kt|rb|php|c|h|cc|cpp|hpp|cs|swift|scala|sh|lua|vue|svelte)$',re.I)
  entry_pat=re.compile(r'^(?:index|main|app|server|cli|mod|lib|__init__)\.(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|rb|php|c|cs)$',re.I)
- doc_pat=re.compile(r'^(?:readme|dsh-project)\.md$',re.I)
+ doc_pat=re.compile(r'(?:^readme\.md$|(?:导航|需求|接口|设计|开发标准|integration|guide).*\.md$)',re.I)
  def readable(name):
   return bool(name) and not name.startswith('.') and not sensitive.search(name) and not any(ord(c)<32 for c in name)
+ read_paths=[]; failed_reads=[]; directory_errors=0; directories_listed=0; skipped=0; depth_limited=False
  def bounded_text(path,limit):
   try:
    real=os.path.realpath(path)
    if not contained(root,real) or os.path.islink(path) or not os.path.isfile(real): return ''
-   if os.path.getsize(real)>200000: return ''
+   if os.path.getsize(real)>200000:
+    failed_reads.append(os.path.relpath(path,root).replace(os.sep,'/')); return ''
    with open(real,'rb') as f: raw=f.read(min(limit,200000)+1)
-   if b'\x00' in raw: return ''
+   if b'\x00' in raw:
+    failed_reads.append(os.path.relpath(path,root).replace(os.sep,'/')); return ''
+   read_paths.append(os.path.relpath(path,root).replace(os.sep,'/'))
    return raw[:limit].decode('utf-8','replace')
-  except (OSError,ValueError): return ''
+  except (OSError,ValueError):
+   failed_reads.append(os.path.relpath(path,root).replace(os.sep,'/'))
+   return ''
  queue=deque([(root,0)]); files=[]; dirs=[]; visited=0; truncated=False
  while queue and len(files)<max_files:
   folder,depth=queue.popleft()
   try:
-   with os.scandir(folder) as scan: entries=list(islice(scan,400))
-  except OSError: continue
+   with os.scandir(folder) as scan: entries=list(islice(scan,401))
+   directories_listed+=1
+   if len(entries)>400: truncated=True; entries=entries[:400]
+  except OSError: directory_errors+=1; continue
   for e in entries:
    visited+=1
-   if visited>max_files*4: truncated=True; break
-   if not readable(e.name): continue
+   if len(files)>=max_files or visited>max_files*4: truncated=True; break
+   if not readable(e.name): skipped+=1; continue
    try:
-    if e.is_symlink(): continue
+    if e.is_symlink(): skipped+=1; continue
     kind='directory' if e.is_dir(follow_symlinks=False) else 'file' if e.is_file(follow_symlinks=False) else 'other'
-    if kind=='directory' and e.name.lower() in skip: continue
+    if kind=='directory' and e.name.lower() in skip: skipped+=1; continue
     size=e.stat(follow_symlinks=False).st_size if kind=='file' else None
    except OSError: continue
    if kind=='other' or not contained(root,e.path): continue
@@ -272,6 +281,7 @@ elif action=='scan':
    if kind=='directory':
     dirs.append(rel)
     if depth+1<=max_depth: queue.append((child,depth+1))
+    else: depth_limited=True; truncated=True
    else:
     files.append({'relative':rel,'name':e.name,'dir':(rel.rsplit('/',1)[0] if '/' in rel else '.'),'path':child,'size':size})
   if visited>max_files*4: break
@@ -279,7 +289,7 @@ elif action=='scan':
  manifests_payload=[]; modules_payload=[]; documents_payload=[]
  for f in [x for x in files if x['name'].lower() in manifests][:8]:
   text=bounded_text(f['path'],20000)
-  if text: manifests_payload.append({'name':f['name'],'text':text})
+  if text: manifests_payload.append({'name':f['name'],'path':f['relative'],'text':text})
  code=[x for x in files if code_ext.search(x['name'])]
  ranked=[x for x in code if entry_pat.match(x['name'])]+sorted([x for x in code if not entry_pat.match(x['name'])],key=lambda x:-(x['size'] or 0))
  counted={}
@@ -291,10 +301,10 @@ elif action=='scan':
   if not text: continue
   counted[d]=counted.get(d,0)+1
   modules_payload.append({'relative':f['relative'],'dir':d,'text':text})
- for f in [x for x in files if doc_pat.match(x['name'])][:4]:
+ for f in sorted([x for x in files if doc_pat.search(x['name']) or doc_pat.search(x['relative'])],key=lambda x:0 if x['name'].lower().startswith('readme') else 1)[:8]:
   text=bounded_text(f['path'],6000)
   if text: documents_payload.append({'path':f['relative'],'text':text})
- out={'root':root,'files':[{k:v for k,v in x.items() if k!='path'} for x in files],'dirs':dirs,'manifests':manifests_payload,'modules':modules_payload,'documents':documents_payload,'fileCount':len(files),'truncated':truncated}
+ out={'root':root,'files':[{k:v for k,v in x.items() if k!='path'} for x in files],'dirs':dirs,'manifests':manifests_payload,'modules':modules_payload,'documents':documents_payload,'fileCount':len(files),'truncated':truncated,'coverage':{'directoriesListed':directories_listed,'directoryErrors':directory_errors,'skipped':skipped,'depthLimited':depth_limited,'truncated':truncated,'readPaths':read_paths,'failedReads':failed_reads}}
 elif action=='writeDocument':
  # Create one allowlisted Markdown file. Open every parent without following
  # symlinks so an alias swapped after the Host's policy preflight is rejected.
@@ -317,7 +327,7 @@ elif action in ('search','index'):
  indexing=action=='index'; q='' if indexing else r.get('query',''); results=[]; seen=set(); count=0
  if '..' in q.split('/') or '\\' in q or any(ord(c)<32 for c in q): raise ValueError('query rejected')
  roots=r['roots']; limit=30000 if indexing else 40; quota=max(1,limit//max(1,len(roots))); truncated=False
- absolute=q.startswith('/'); folded=q.casefold()
+ absolute=q.startswith('/'); folded=q.casefold(); terms=[t for t in re.split(r'[\s/]+',folded) if t]
  if absolute: valid(q)
  def add(p,k):
   if p not in seen and len(results)<limit: seen.add(p); results.append({'path':p,'kind':k})
@@ -343,7 +353,7 @@ elif action in ('search','index'):
   if not indexing:
    try: root=directory(root)
    except (OSError,ValueError): continue
-  end=min(limit,len(results)+quota); scan_end=min(30000,count+quota) if indexing else 30000; needle=folded
+  end=min(limit,len(results)+quota); scan_end=min(30000,count+quota) if indexing else count+30000; needle=folded
   if absolute:
    start=q if q.endswith('/') else os.path.dirname(q); needle='' if q.endswith('/') else os.path.basename(q).casefold()
    try:
@@ -363,12 +373,12 @@ elif action in ('search','index'):
    for e in children:
     if count>=scan_end or len(results)>=end: break
     count+=1
-    if e.name in ('.git','node_modules','.venv','venv','dist','.next') or any(ord(c)<32 for c in e.name): continue
+    if e.name in ('.git','node_modules','.venv','venv','dist','.next','__pycache__','target','build') or any(ord(c)<32 for c in e.name): continue
     try:
      if e.is_symlink(): continue
      kind='directory' if e.is_dir(follow_symlinks=False) else 'file' if e.is_file(follow_symlinks=False) else 'other'
      if kind=='other': continue
-     match=indexing or (e.name.casefold().startswith(needle) if absolute else folded in os.path.relpath(e.path,root).casefold())
+     match=indexing or (e.name.casefold().startswith(needle) if absolute else all(t in os.path.relpath(e.path,root).casefold() for t in terms))
      traverse=not absolute and kind=='directory'
      # Unmatched files need no realpath; only hits and traversal candidates do.
      if not (match or traverse) or not contained(root,e.path): continue
@@ -376,8 +386,8 @@ elif action in ('search','index'):
     if match: add(e.path,kind)
     if traverse: queue.append(e.path)
    if absolute: break
-  if indexing and (count>=scan_end or len(results)>=end): truncated=True
- out={'items':results,'truncated':truncated or count>=30000 or (indexing and len(results)>=limit)}
+  if count>=scan_end or (indexing and len(results)>=end): truncated=True
+ out={'items':results,'truncated':truncated or (indexing and (count>=30000 or len(results)>=limit))}
 else: raise ValueError('unknown action')
 print('__DSH_MULTI_ROOT_JSON__'+json.dumps(out,ensure_ascii=True))
 `;

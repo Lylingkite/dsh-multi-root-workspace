@@ -24,6 +24,10 @@ export function createBaselineQueue({signal, generate, keyOf, afterBatch, maxWor
         if (!current.rows.has(key) && current.rows.size < 25) current.rows.set(key,{path,state:'pending'});
       }
     },
+    retry(id,path) {
+      const row=states.get(id)?.rows.get(keyOf(path));
+      if(row&&row.state!=='scanning') {row.state='pending';delete row.reason;}
+    },
     retain(id,roots) {
       const current=states.get(id);
       if (!current) return;

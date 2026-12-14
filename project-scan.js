@@ -16,22 +16,30 @@ const SQL_EXT = /\.sql$/i;
 const CODE_EXT = /\.(?:js|mjs|cjs|jsx|ts|tsx|py|go|rs|java|kt|rb|php|c|h|cc|cpp|hpp|cs|swift|scala|sh|lua|vue|svelte)$/i;
 const MANIFESTS = ['package.json', 'pyproject.toml', 'requirements.txt', 'cargo.toml', 'go.mod', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'composer.json', 'gemfile', 'tsconfig.json', 'docker-compose.yml', 'compose.yaml', 'dockerfile', 'makefile', 'cmakelists.txt'];
 const ENTRY = /^(?:index|main|app|server|cli|mod|lib|__init__)\.(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|rb|php|c|cs)$/i;
-const DOC_NAME = /^(?:readme|dsh-project)\.md$/i;
+const DOC_NAME = /(?:^readme\.md$|(?:导航|需求|接口|设计|开发标准|integration|guide).*\.md$)/i;
 
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/g;
 const SECRET_NAME = /(?:^|[._-])(?:env|npmrc|yarnrc|pypirc|netrc|htpasswd|git-credentials|gitconfig|id_rsa|id_dsa|id_ecdsa|id_ed25519|credentials?|secrets?|tokens?|keystore|password)(?:[._-]|$)|\.(?:pem|key|p12|pfx|jks|keystore)$/i;
-const SECRET_INLINE = /(?:api[_-]?key|secret|token|passwd|password|authorization|bearer|private[_-]?key|access[_-]?key)\s*[:=]\s*["']?[^\s"',;]{6,}/gi;
+const SECRET_INLINE = /(?:api[_-]?key|secret|token|passwd|password|authorization|bearer|private[_-]?key|access[_-]?key)["']?\s*[:=]\s*["']?[^\s"',;]{1,}/gi;
 const LONG_TOKEN = /\b[A-Za-z0-9+/]{40,}={0,2}\b/g;
 const BUILTIN = new Set(['fs', 'path', 'os', 'util', 'crypto', 'http', 'https', 'net', 'url', 'stream', 'events', 'assert', 'child_process', 'buffer', 'process', 'sys', 'math', 'json', 're', 'io', 'collections', 'itertools', 'functools', 'dataclasses', 'typing', 'time', 'datetime', 'random', 'logging', 'unittest', 'subprocess', 'asyncio', 'pathlib', 'hashlib', 'hmac', 'secrets', 'base64', 'struct', 'threading', 'multiprocessing', 'socket', 'sqlite3', 'csv', 'argparse', 'enum', 'abc', 'contextlib', 'copy', 'glob', 'shutil', 'tempfile', 'warnings', 'weakref', 'numbers', 'decimal', 'fractions', 'operator', 'string', 'textwrap', 'unicodedata', 'uuid', 'queue', 'heapq', 'bisect', 'array', 'binascii', 'codecs', 'errno', 'fnmatch', 'gettext', 'inspect', 'locale', 'marshal', 'pickle', 'platform', 'pprint', 'signal', 'site', 'stat', 'statistics', 'stringprep', 'tarfile', 'traceback', 'types', 'zipfile', 'zlib']);
 
 const clean = value => typeof value === 'string' ? value.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim() : '';
+
+// Bounded author prose is useful for cold-start responsibilities. Remove any
+// credential-looking line completely rather than leaking its value to the LLM.
+function documentExcerpt(value) {
+  return String(value??'').split(/\r?\n/)
+    .filter(line=>!/(?:api[_-]?key|password|passwd|secret|token|authorization|private[_-]?key|bearer)["']?\s*[:=]|BEGIN .*PRIVATE KEY/iu.test(line))
+    .map(redact).filter(Boolean).join('\n').slice(0,1200);
+}
 
 /** Mask obvious inline credentials in any text-derived field before it can reach a prompt. */
 function redact(value) {
   const text = clean(value);
   if (!text) return '';
   return text
-    .replace(SECRET_INLINE, match => match.replace(/\s*[:=]\s*["']?[^\s"',;]{6,}.*$/i, '=[REDACTED]'))
+    .replace(SECRET_INLINE, match => match.split(/[:=]/,1)[0]+'=[REDACTED]')
     .replace(LONG_TOKEN, '[REDACTED]')
     .slice(0, 300);
 }
@@ -48,7 +56,7 @@ async function readBounded(fs, path, signal, limit = 20000) {
     if (!info || info.type !== 'file') return '';
     if (typeof info.size === 'number' && info.size > limit) return '';
     const text = await fs.readText(target, signal);
-    return typeof text === 'string' ? text.slice(0, limit) : '';
+    return typeof text === 'string' && !text.includes('\0') ? text.slice(0, limit) : '';
   } catch (error) {
     signal?.throwIfAborted();
     return '';
@@ -68,18 +76,20 @@ async function walk(fs, root, signal) {
   const files = [];
   const dirs = [];
   let visited = 0;
+  const coverage={directoriesListed:0,directoryErrors:0,depthLimited:false,entryLimited:false,skipped:0};
   while (queue.length && files.length < MAX_FILES) {
     const current = queue.shift();
     signal?.throwIfAborted();
     let entries;
-    try { entries = await fs.listDir(current.target, signal); } catch (error) { signal?.throwIfAborted(); continue; }
+    try { entries = await fs.listDir(current.target, signal); coverage.directoriesListed++; } catch (error) { signal?.throwIfAborted(); coverage.directoryErrors++; continue; }
+    if(entries?.length>400)coverage.entryLimited=true;
     for (const entry of Array.isArray(entries) ? entries.slice(0, 400) : []) {
-      if (++visited > MAX_FILES * 4) break;
+      if (files.length>=MAX_FILES || ++visited > MAX_FILES * 4) {coverage.entryLimited=true;break;}
       signal?.throwIfAborted();
       if (!entry || !['directory', 'file'].includes(entry.type ?? entry.kind)) continue;
       const name = clean(entry.name);
-      if (!safeReadable(name)) continue;
-      if ((entry.type ?? entry.kind) === 'directory' && SKIP_DIRS.has(name.toLowerCase())) continue;
+      if (!safeReadable(name)) {coverage.skipped++;continue;}
+      if ((entry.type ?? entry.kind) === 'directory' && SKIP_DIRS.has(name.toLowerCase())) {coverage.skipped++;continue;}
       const rawTarget = entry.target ?? entry.path;
       const child = typeof fs.processPath === 'function'
         ? fs.processPath(rawTarget)
@@ -87,17 +97,18 @@ async function walk(fs, root, signal) {
       if (typeof child !== 'string' || !child) continue;
       let info;
       try { info = await fs.lstat(child, {}, signal); } catch (error) { signal?.throwIfAborted(); continue; }
-      if (!info || info.type === 'symlink') continue;
+      if (!info || info.type === 'symlink') {coverage.skipped++;continue;}
       const relative = current.path === root ? name : current.path.slice(root.length).replace(/^[\\/]+/, '') + '/' + name;
       if ((info.type ?? entry.type ?? entry.kind) === 'directory') {
         dirs.push(relative);
         if (current.depth + 1 <= MAX_DEPTH) queue.push({ path: child, target: entry.target ?? { displayPath: child }, depth: current.depth + 1 });
+        else coverage.depthLimited=true;
       } else if ((info.type ?? entry.type ?? entry.kind) === 'file') {
         files.push({ relative, path: child, name, size: typeof info.size === 'number' ? info.size : undefined });
       }
     }
   }
-  return { files, dirs };
+  return { files, dirs, coverage:{...coverage,truncated:!!queue.length||coverage.depthLimited||coverage.entryLimited} };
 }
 
 const joinPath = (base, name) => (base === '/' ? '' : base) + '/' + name;
@@ -163,7 +174,7 @@ export function scanPaths({ listDir, readText }, root, signal) {
   const boundedRead = (path, limit) => {
     try {
       const text = readText(path, limit);
-      return typeof text === 'string' ? text.slice(0, limit) : '';
+      return typeof text === 'string' && !text.includes('\0') ? text.slice(0, limit) : '';
     } catch (error) {
       signal?.throwIfAborted();
       return '';
@@ -172,7 +183,7 @@ export function scanPaths({ listDir, readText }, root, signal) {
   for (const file of files.filter(f => MANIFESTS.includes(f.name.toLowerCase())).slice(0, 8)) {
     signal?.throwIfAborted();
     const text = boundedRead(file.path, 20000);
-    if (text) payload.manifests.push({ name: file.name, text });
+    if (text) payload.manifests.push({ name: file.name, path:file.relative, text });
   }
   const code = files.filter(f => CODE_EXT.test(f.name));
   const ranked = [
@@ -190,7 +201,7 @@ export function scanPaths({ listDir, readText }, root, signal) {
     counted.set(dir, (counted.get(dir) ?? 0) + 1);
     payload.modules.push({ relative: file.relative, dir: dir === '.' ? '' : dir, text });
   }
-  for (const file of files.filter(f => DOC_NAME.test(f.name)).slice(0, 4)) {
+  for (const file of files.filter(f => DOC_NAME.test(f.name)||DOC_NAME.test(f.relative)).sort((a,b)=>Number(/^readme/i.test(b.name))-Number(/^readme/i.test(a.name))).slice(0, 8)) {
     signal?.throwIfAborted();
     const text = boundedRead(file.path, 6000);
     if (text) payload.documents.push({ path: file.relative, text });
@@ -391,7 +402,7 @@ function buildTree(files) {
  * building so the WSL helper can return the same payload from one process.
  */
 export async function collectScan(fs, root, signal, options = {}) {
-  const { files, dirs } = await walk(fs, root, signal);
+  const { files, dirs, coverage } = await walk(fs, root, signal);
   const payload = {
     root,
     files: files.map(file => ({ relative: file.relative, name: file.name, dir: file.relative.includes('/') ? file.relative.slice(0, file.relative.lastIndexOf('/')) : '.', size: file.size })),
@@ -401,12 +412,18 @@ export async function collectScan(fs, root, signal, options = {}) {
     documents: [],
     sql: [],
     fileCount: files.length,
-    truncated: files.length >= MAX_FILES,
+    truncated: files.length >= MAX_FILES || coverage.truncated,
+    coverage:{...coverage,readPaths:[],failedReads:[]},
+  };
+  const read=async(file,limit)=>{
+    const text=await readBounded(fs,file.path,signal,limit);
+    (text?payload.coverage.readPaths:payload.coverage.failedReads).push(file.relative);
+    return text;
   };
   for (const file of files.filter(f => MANIFESTS.includes(f.name.toLowerCase())).slice(0, 8)) {
     signal?.throwIfAborted();
-    const text = await readBounded(fs, file.path, signal);
-    if (text) payload.manifests.push({ name: file.name, text });
+    const text = await read(file,20000);
+    if (text) payload.manifests.push({ name: file.name, path:file.relative, text });
   }
   const code = files.filter(f => CODE_EXT.test(f.name));
   const ranked = [
@@ -419,21 +436,21 @@ export async function collectScan(fs, root, signal, options = {}) {
     const dir = file.relative.includes('/') ? file.relative.slice(0, file.relative.lastIndexOf('/')) : '';
     if ((counted.get(dir) ?? 0) >= 2) continue;
     signal?.throwIfAborted();
-    const text = await readBounded(fs, file.path, signal, MAX_MODULE_TEXT);
+    const text = await read(file,MAX_MODULE_TEXT);
     if (!text) continue;
     counted.set(dir, (counted.get(dir) ?? 0) + 1);
     payload.modules.push({ relative: file.relative, dir, text });
   }
-  for (const file of files.filter(f => DOC_NAME.test(f.name)).slice(0, 4)) {
+  for (const file of files.filter(f => DOC_NAME.test(f.name)||DOC_NAME.test(f.relative)).sort((a,b)=>Number(/^readme/i.test(b.name))-Number(/^readme/i.test(a.name))).slice(0, 8)) {
     signal?.throwIfAborted();
-    const text = await readBounded(fs, file.path, signal, 6000);
+    const text = await read(file,6000);
     if (text) payload.documents.push({ path: file.relative, text });
   }
   // SQL carries the data lineage of these projects: table definitions and the
   // tables another project's queries read.
   for (const file of files.filter(f => SQL_EXT.test(f.name)).slice(0, 120)) {
     signal?.throwIfAborted();
-    const text = await readBounded(fs, file.path, signal, 16000);
+    const text = await read(file,16000);
     if (text) payload.sql.push({ path: file.relative, text });
   }
   return payload;
@@ -461,7 +478,12 @@ export function normalizeScan(payload, options = {}) {
   const sql = Array.isArray(payload?.sql) ? payload.sql.map(row => ({ path: row.path, text: redact(String(row.text ?? '')) })) : [];
   return {
     projectName,
+    packageDescription:(payload?.manifests??[]).filter(m=>/^package\.json$/iu.test(m.path??m.name)).map(m=>{try{return documentExcerpt(clean(JSON.parse(m.text).description))}catch{return ''}}).find(Boolean)??'',
+    declaredName: (payload?.manifests??[]).filter(m=>m.name.toLowerCase()==='package.json').map(m=>{try{return clean(JSON.parse(m.text).name)}catch{return ''}}).find(Boolean)??'',
     ecosystem,
+    coverage: payload?.coverage ?? null,
+    documentEntries:(payload?.documents??[]).map(row=>({path:row.path,excerpt:documentExcerpt(row.text),headings:String(row.text??'').split(/\r?\n/).filter(line=>/^#{1,3}\s/.test(line)).slice(0,12).map(redact)})),
+    manifestPaths:(payload?.manifests??[]).map(row=>row.path??row.name),
     sql,
     definedTables: [...definedTables(sql.map(row => row.text))].slice(0, 80),
     dependencies: deps,

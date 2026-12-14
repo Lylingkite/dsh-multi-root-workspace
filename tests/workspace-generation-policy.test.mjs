@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import {apply} from '../index.js';
+import {finalizeWorkspaceIndex,compactGeneratedTables,INDEX_HEADINGS,INDEX_BUDGETS} from '../workspace-index.js';
+import {assertWorkspaceGenerationTarget,mergeGenerated,wrapManagedBlock,computeHash,scanManagedBlocks} from '../documentation-patch.js';
+import {documentationProjectId} from '../documentation-proposals.js';
+import {generateWorkspaceMarkdown} from '../document-model.js';
+const projects=['app','gateway','etms'].map(name=>({name,path:'/work/'+name,primary:name==='app',facts:{fileCount:800,truncated:true,documentEntries:Array.from({length:8},(_,i)=>({path:'doc/guide'+i+'.md',headings:Array.from({length:12},(_,j)=>'不应转储的标题'+i+'-'+j),excerpt:'有用短摘录。'.repeat(200)})),coverage:{directoriesListed:30,readPaths:Array.from({length:8},(_,i)=>'doc/guide'+i+'.md'),failedReads:[],directoryErrors:0,truncated:true}}}));
+const draft='# 项目工作区\n\n## 快速导航\n\n查业务 → etms 小节。\n\n## 项目与目录索引\n\n'+projects.map(p=>'### '+p.name+'\n\n这是 '+p.name+' 的职责。\n\n这是 '+p.name+' 的职责。\n\n入口见 `doc/guide0.md`。\n').join('\n')+'\n## 文件与主题索引\n\n| 项目         | 入口           |\n| ------------ | -------------- |\n| app          | `doc/guide0.md` |\n| app          | `doc/guide0.md` |\n| etms         | 尚未上线       |\n| etms         | 已上线         |\n\n## 跨项目关系\n不应当作事实的模型推断。\n\n## 待核实索引\n\n弃审后置处理的具体触发入口需要核对。\n';
+const out=finalizeWorkspaceIndex(draft,projects);
+for(const heading of INDEX_HEADINGS)assert.equal((out.match(new RegExp('^## '+heading+'$','gm'))??[]).length,1);
+for(const p of projects){assert.equal((out.match(new RegExp('^### '+p.name+'$','gm'))??[]).length,1);assert.equal((out.match(new RegExp('这是 '+p.name+' 的职责。','g'))??[]).length,1);}
+assert.ok(out.length<5000,'many source titles must not inflate the index');assert.doesNotMatch(out,/不应转储的标题|本轮模型待核实说明/);
+assert.doesNotMatch(out,/待核实索引|弃审后置处理/);
+assert.match(out,/仅部分覆盖/);assert.match(out,/共 8 个路径；样例：.*另 5 个省略/);assert.doesNotMatch(out,/guide7\.md/);
+assert.equal((out.match(/\| app \| `doc\/guide0.md` \|/g)??[]).length,1);assert.match(out,/尚未上线/);assert.match(out,/已上线/);
+assert.doesNotMatch(out,/模型推断/);assert.equal(finalizeWorkspaceIndex(out,projects),out,'normalization is idempotent');
+const pipes='| 代码             | 路径          |\n| ---------------- | ------------- |\n| `a | b`          | a\\|b/file.md  |\n';const compact=compactGeneratedTables(pipes);assert.ok(compact.includes('`a | b`'));assert.ok(compact.includes('a\\|b/file.md'));assert.ok(compact.length<pipes.length);
+assert.throws(()=>finalizeWorkspaceIndex(draft+'\n## 待核实索引\n重复',projects),/重复/);
+assert.throws(()=>finalizeWorkspaceIndex(draft.replace('### app','### app\n\n重复\n\n### app'),projects),/重复项目/);
+assert.throws(()=>finalizeWorkspaceIndex(draft+'\n## 冗余附录\n说明',projects),/额外章节/);
+assert.throws(()=>finalizeWorkspaceIndex(draft.replace('查业务 → etms 小节。','长'.repeat(INDEX_BUDGETS.navigation+1)),projects),/快速导航/);
+assert.doesNotMatch(finalizeWorkspaceIndex(draft.replace('弃审后置处理的具体触发入口需要核对。','已观察标题：所有标题'),projects),/已观察标题/);
+assert.throws(()=>finalizeWorkspaceIndex(draft+'\n```java\nsource\n```',projects),/代码/);
+let request;const llm={listProviders:()=>[{id:'test'}],async *stream(req){request=req;yield {type:'text-delta',text:draft};yield {type:'finish',reason:{kind:'stop'}};}};
+await generateWorkspaceMarkdown(llm,'test/model',projects);assert.match(request.system,/doc-coauthoring/);assert.match(request.system,/One fact/);assert.match(request.system,/at most 4/);
+const payload=JSON.parse(request.messages[0].content[0].text);assert.ok(payload.projects.every(p=>p.facts.documentEntries.every(d=>d.headings.length<=4&&d.excerpt.length<=800)));
+const id=documentationProjectId('/work/app'),managed=wrapManagedBlock(id,'workspace',out),manual='# 手写工作区\n\n## 快速导航\n人工导航。\n\n## 项目与目录索引\n人工知识。\n';
+assert.throws(()=>assertWorkspaceGenerationTarget(id,manual),/第二套/);
+assert.throws(()=>mergeGenerated(id,'workspace',out,manual),/第二套/);
+assert.throws(()=>assertWorkspaceGenerationTarget(id,manual+managed),/两套/);
+assert.throws(()=>assertWorkspaceGenerationTarget(id,'## 快速导航\n人工导航\n'+managed),/两套/);
+assert.throws(()=>assertWorkspaceGenerationTarget(id,managed.replace('这是 app 的职责','手工改过的职责')),/校验不一致/);
+const item={id:'confirmed',text:'etms 对弃审有后置处理。'},rendered='已确认知识。\n';const meta='<!-- dsh-knowledge:v1 '+Buffer.from(JSON.stringify({item,rendered,hash:computeHash(JSON.stringify(item))})).toString('base64')+' -->';
+const confirmed=wrapManagedBlock(id,'workspace',out+'\n'+meta+'\n'+rendered);assert.throws(()=>mergeGenerated(id,'workspace',out,confirmed),/确认.*知识|增量/);
+const prefix='\uFEFF手写前言。  \r\n',suffix='\r\n手写尾注。  \r\n';const kept=mergeGenerated(id,'workspace',out,prefix+managed+suffix);assert.ok(kept.startsWith(prefix));assert.ok(kept.endsWith(suffix));assert.equal(scanManagedBlocks(kept).issues.length,0);
+assert.equal(mergeGenerated(id,'workspace',out,kept),kept,'repeated generation never appends a new index');
+// End-to-end refusal must happen before the directory scan or model stream.
+let text=manual,scans=0,models=0,writes=0,command;
+const fs={sandboxMode:'workspace-write',resolve:async p=>p,processPath:p=>p,contains:(a,b)=>a===b||b.startsWith(a+'/'),lstat:async p=>p==='/work/app'?{type:'directory'}:p==='/work/app/DSH-WORKSPACE.md'?{type:'file'}:undefined,stat:async p=>p==='/work/app'?{type:'directory'}:p==='/work/app/DSH-WORKSPACE.md'?{type:'file',size:Buffer.byteLength(text),version:'v1'}:undefined,readBytes:async()=>Buffer.from(text),listDir:async()=>{scans++;return []},writeText:async()=>{writes++;}};
+const agent={id:'chat',session:{header:{cwd:'/work/app'}},ctx:{fs,sandboxPolicy:{resolve:()=>({mode:'workspace-write',workspaceRoot:'/work/app'})}}};const workspace={id:'w',path:'/work/app',sessionIds:['chat']};
+apply({fiber:{entry:{}},fs,subprocess:{},workingDirectory:{get:()=>'/work/app'},agentPresets:{presetForSession:()=> 'standard'},workspaceRegistry:{get:()=>workspace,list:()=>[workspace]},configEditor:{},get(){models++;return llm},systemPrompt:{section(){},context(){},getSectionOrder:()=>0},commands:{register:c=>{if(c.name==='workspace-folders')command=c}},tools:{register(){}},effect:f=>f(),provide(){},on(){}},{workspaces:{w:{primary:'/work/app',roots:[]}},documentModel:'test/model'});
+for(const unsafe of [manual,manual+managed,confirmed]){text=unsafe;const r=await command.handler({agent,rawInput:JSON.stringify({action:'generate-document',workspaceId:'w',path:'/work/app'})});assert.equal(r.kind,'error');assert.equal(text,unsafe);assert.equal(scans,0);assert.equal(models,0);assert.equal(writes,0);}
+console.log('PASS: skill-derived concise generation policy, exact scoped dedup, intact evidence/conditions, one index/project/section, bounded rendering and scan-free refusal of manual duplicates/confirmed-knowledge overwrites');

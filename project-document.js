@@ -251,6 +251,38 @@ async function managedTarget(agent, root, filename, signal, options) {
   return {fs,policy,target,present:!!info,path:pathApi(folder).join(folder,filename)};
 }
 
+/** Read an allowlisted workspace document through the session fs, no write
+ * policy required. Read permission is enforced by the fs service itself. */
+export async function readIndexDocument(fs,root,signal) {
+  requireFs(fs);
+  const folder=validDir(root), api=pathApi(folder);
+  const base=await requireDirectory(fs,folder,signal);
+  const child=api.join(folder,WORKSPACE_DOCUMENT_FILENAME);
+  const info=await fs.lstat(child,{},signal);
+  if(!info)return null;
+  if(info.type!=='file')throw new Error('说明文档不是普通文件。');
+  const target=await fs.resolve(child,{signal});
+  if(api.dirname(api.resolve(fs.processPath(target)))!==api.resolve(fs.processPath(base)))throw new Error('说明文档路径被重定向。');
+  const before=await fs.stat(target,signal);
+  const bytes=await fs.readBytes(target,signal,MAX_READ_BYTES);
+  if(bytes.byteLength>MAX_READ_BYTES)throw new Error('说明文档超过读取上限。');
+  const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+  if(text.includes('\0'))throw new Error('说明文档不是有效文本。');
+  const after=await fs.stat(target,signal);
+  if(before?.version!==after?.version)throw new Error('说明文档在读取期间变化。');
+  return {text,version:after?.version,path:child};
+}
+
+export async function preflightManagedDocument(agent,root,filename,signal,options={}) {
+  try {
+    const {fs,path}=await managedTarget(agent,root,filename,signal,options);
+    requireWritableFs(fs);
+    return {ok:true,path,reason:''};
+  } catch(error) {signal?.throwIfAborted();return {ok:false,path:null,reason:error.message};}
+}
+
+export const preflightWorkspaceDocument=(agent,root,signal,options={})=>preflightManagedDocument(agent,root,WORKSPACE_DOCUMENT_FILENAME,signal,options);
+
 export async function readManagedDocument(agent,root,filename,signal,options={}) {
   const {fs,target,present,path} = await managedTarget(agent,root,filename,signal,options);
   if (!present) return null;

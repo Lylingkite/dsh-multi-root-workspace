@@ -38,6 +38,9 @@ const fs = {
 
 const facts = await scanProject(fs, '/p');
 assert.equal(facts.ecosystem, 'Node.js');
+assert.equal(facts.declaredName,'demo');
+assert.ok(facts.coverage.directoriesListed>0);
+assert.ok(facts.coverage.readPaths.includes('README.md'));
 assert.deepEqual(facts.dependencies, ['express', 'vitest'], 'manifest dependencies are parsed');
 assert.deepEqual(facts.scripts, ['start']);
 assert.equal(facts.projectName, 'demo');

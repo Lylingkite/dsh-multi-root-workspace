@@ -64,6 +64,9 @@ assert [x['path'] for x in run('/roots/one/al')['items']]==['/roots/one/Alpha.tx
 assert [x['path'] for x in run('needle')['items']]==['/roots/one/sub/needle.txt','/roots/two/needle-two.txt']
 assert '/roots/one/a.txt' not in calls and '/roots/one/zalpha.txt' not in calls
 assert '/roots/one/sub' in calls
+assert [x['path'] for x in run('sub needle')['items']]==['/roots/one/sub/needle.txt']
+nodes['/roots/one/target']='directory';nodes['/roots/one/target/needle-generated.class']='file'
+assert all('/target/' not in x['path'] for x in run('needle')['items'])
 assert run('/roots/one/link/')['items']==[] and scanned==[]
 assert run('/roots/one/inside-link/')['items']==[] and scanned==[]
 assert run('/outside/')['items']==[] and scanned==[]
@@ -93,6 +96,8 @@ result=run(action='index')
 assert len(result['items'])==15003 and result['truncated']
 assert [x['path'] for x in result['items'][:2]]==['/roots/one','/roots/two']
 assert any(x['path']=='/roots/two/needle-last.txt' for x in result['items']), 'large first root must not starve later roots'
+assert [x['path'] for x in run('needle-last')['items']]==['/roots/two/needle-last.txt'], 'live fallback gives each root a search budget'
+assert [x['path'] for x in run('two needle-last')['items']]==[], 'helper matches relative path terms; project qualifier is resolved by host first'
 result=run(action='index',roots=['/roots/one'])
 assert len(result['items'])==30000 and result['truncated']
 print('PASS: empty roots, shallow absolute/prefix, recursive multi-root, symlink and containment safety, realpath optimization, 40/30000 limits, index')

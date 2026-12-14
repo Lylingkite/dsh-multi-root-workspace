@@ -48,6 +48,17 @@ try {
   assert.notEqual(viaLink.status, 0, 'symlinked document is refused');
   assert.equal(fs.readFileSync(target, 'utf8'), '# outside', 'link target untouched');
 
+  // Removed backup paths are rejected for every managed operation. Existing
+  // backup files are not read, overwritten, followed, or deleted by the helper.
+  const backup='.DSH-WORKSPACE.md.bak', backupPath=path.join(dir,backup);
+  const existingBackup='# existing backup must remain untouched';
+  fs.writeFileSync(backupPath,existingBackup);
+  for(const action of ['readDocument','writeDocument','replaceDocument','removeDocument']){
+    const result=run({action,path:dir,filename:backup,text:'# refused',expectedSha256:first.sha256});
+    assert.notEqual(result.status,0,action+' refuses removed backup filename');
+    assert.match(result.stderr,/invalid document filename/);
+    assert.equal(fs.readFileSync(backupPath,'utf8'),existingBackup);
+  }
   console.log('PASS: WSL document read/replace stays in Linux, sha256 fence rejects stale writes, allowlist and symlink refusal');
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });

@@ -40,7 +40,10 @@ try {
     devDependencies: { vitest: '^1' },
     scripts: { start: 'node src/index.js' },
   }));
-  fs.writeFileSync(path.join(root, 'README.md'), '# 夹具项目\n\n## 概览\n\n## 使用方式\n');
+  fs.writeFileSync(path.join(root, 'README.md'), '# 夹具项目\n\n负责接收订单，不证明跨项目部署。\n## 概览\n\n## 使用方式\n');
+  fs.writeFileSync(path.join(root,'接口需求.md'),'# 接口需求\n用于订单回调说明。\npassword=do-not-leak-this-value');
+  fs.writeFileSync(path.join(root,'large-guide.md'),'x'.repeat(200001));
+  fs.writeFileSync(path.join(root,'binary-guide.md'),Buffer.from([65,0,66]));
   fs.writeFileSync(path.join(root, 'src', 'index.js'),
     '/** Entry point. */\nimport express from "express";\nimport { core } from "./core/index.js";\nimport fs from "node:fs";\nexport function main(){ return core; }\n');
   fs.writeFileSync(path.join(root, 'src', 'core', 'index.js'),
@@ -59,6 +62,14 @@ try {
 
   // Real structure, parsed dependencies and scripts.
   assert.equal(facts.projectName, 'fixture-app');
+  assert.equal(facts.declaredName,'fixture-app');
+  assert.ok(facts.documentEntries.find(d=>d.path==='README.md').excerpt.includes('负责接收订单'));
+  assert.ok(facts.documentEntries.find(d=>d.path==='接口需求.md'));
+  assert.ok(facts.coverage.readPaths.includes('接口需求.md'));
+  assert.ok(facts.coverage.failedReads.includes('binary-guide.md'));
+  assert.ok(facts.coverage.failedReads.includes('large-guide.md'));
+  assert.ok(facts.coverage.skipped>=3);
+  assert.ok(!JSON.stringify(facts).includes('do-not-leak-this-value'));
   assert.equal(facts.ecosystem, 'Node.js');
   assert.deepEqual(facts.dependencies, ['express', 'vitest']);
   assert.deepEqual(facts.scripts, ['start']);

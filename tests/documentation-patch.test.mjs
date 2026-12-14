@@ -190,7 +190,8 @@ console.log('PASS: documentation patch pure functions (anchors, hashes, EOL/byte
   const oldOnly = mergeGenerated('p-main','workspace',generated,prefix);
   assert.doesNotMatch(oldOnly,/项目索引与已确认关系/);
   assert.equal(findBlock(oldOnly,'p-main','workspace').content,generated+'\n');
-  for (const legacy of [prefix.replace('主目录','人工修改'), prefix+'手写说明\r\n', header+mock('p-main','project-index','- 自定义备注','\r\n')+'\r\n']) {
+  assert.throws(()=>mergeGenerated('p-main','workspace',generated,prefix.replace('主目录','人工修改')+current+suffix),/校验/,'do not regenerate over externally edited legacy hashes');
+  for (const legacy of [prefix+'手写说明\r\n', header+mock('p-main','project-index','- 自定义备注','\r\n')+'\r\n']) {
     const preserved = mergeGenerated('p-main','workspace',generated,legacy + current + suffix);
     assert.ok(preserved.startsWith(legacy),'do not drop an edited or ambiguous index');
   }
@@ -201,4 +202,14 @@ console.log('PASS: documentation patch pure functions (anchors, hashes, EOL/byte
   const note = '# Overview\n## 项目一览\n| Missing |\n## 3. 项目详情\n### Empty\n### `Real`\nDescription.\n~~~text\n### Fake\nFake body\n~~~\n## 跨项目关系\n### Outside\nNot a project note.';
   assert.deepEqual([...workspaceProjectSections(mock(scope,'workspace',note),scope)], ['Real']);
   assert.deepEqual([...workspaceProjectSections(note,scope)], ['Real']);
+}
+{
+ const {supplementFolders}=await import('../documentation-patch.js');
+ const p=[{id:'p',name:'亚荣',path:'/亚荣'},{name:'etms3.0',path:'/projects/etms3.0'}];
+ const first='\uFEFF# 索引\r\n\r\n## 项目与目录索引（冷区）\r\n### 亚荣\r\n现有说明。\r\n```md\r\n### etms3.0\r\n```\r\n';
+ const suffix='## 跨项目关系\r\n原样保留，无末尾换行';
+ const merged=supplementFolders(first+suffix,p);
+ assert.equal(merged,first+'\r\n### etms3.0\r\n\r\n目录：`/projects/etms3.0`\r\n\r\n'+suffix);
+ assert.equal(supplementFolders(merged,p),merged);
+ console.log('PASS: literal folder insertion preserves plain index bytes and ignores fenced headings, repeat save idempotent');
 }

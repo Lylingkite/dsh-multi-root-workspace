@@ -28,7 +28,7 @@ assert.deepEqual(rows, [
 assert.deepEqual(documentPaths(null, []), [], 'no roots means no document rows');
 assert.deepEqual(documentPaths({documents:rows}, rows.map(row=>row.path)), rows, 'state and render normalization preserve the additional flag');
 assert.doesNotMatch(source, /action:'document',/, 'refresh must use the workspace list, not overwrite its rows with old per-project lookup results');
-assert.match(source, /row\.additional && h\('small'[^\n]+additionalTag/);
+assert.match(source, /row\.additional\s*&&\s*h\('small'[^\n]+additionalTag/);
 assert.match(source, /t\(row\.included\?'docIncluded':'docMissing'\)/);
 
 // Generation is explicit: only available after the folder is saved and a
@@ -46,8 +46,10 @@ assert.doesNotMatch(source, /action:'generate-document'/, 'the blocking generate
 assert.match(source, /waited < 120000/, 'polling is bounded');
 assert.match(source, /setError\(t\('docTimeout'\)\)/, 'timeout is surfaced');
 assert.match(source, /mr-tabs/, 'header exposes page tabs');
-for (const tab of ['tabfolders','tabdocs','tabscan','tabrelations']) assert(source.includes(tab), 'missing '+tab);
-assert.equal((source.match(/role:'tabpanel'/g)||[]).length,4,'exactly four tab panels');
+for (const tab of ['tabfolders','tabdocs','tabscan']) assert(source.includes(tab), 'missing '+tab);
+// The relationships tab was removed at the user's request.
+assert.doesNotMatch(source,/tabrelations/,'relationships tab is gone');
+assert.equal((source.match(/role:'tabpanel'/g)||[]).length,3,'exactly three tab panels');
 assert.match(source, /hidden:tab!=='scan'[\s\S]{0,200}?baselinePanel[\s\S]{0,120}?proposalPanel/, 'scan progress and proposals share their own tab');
 assert.match(source, /hidden:tab!=='docs'\},docPanel\)/, 'notes tab holds only the document panel');
 assert(source.includes('README.md'));
@@ -74,19 +76,21 @@ assert.match(source, /className:'mr-ms-card'/);
 assert.match(source, /t\('discard'\)/);
 assert.match(source, /text\[key\] \?\? key/);
 assert.match(source, /settings\.section\.icon/);
-// The relationships panel must actually be mounted in the dialog tree, not
-// merely defined: a previous edit defined it and silently never rendered it.
-assert.equal((source.match(/h\(WorkspaceRelations,\{/g) || []).length, 1);
-assert.match(source, /hidden:tab!=='relations'\},[\s\S]{0,300}?h\(WorkspaceRelations,\{/, 'relationships panel lives in its own tab');
+// The relationships panel was removed from the UI at the user's request.
+assert.equal((source.match(/WorkspaceRelations/g) || []).length, 0, 'relationships panel is gone');
 
 assert.match(source, /role:'tablist'/, 'header exposes a tab list');
-for (const action of ['workspace-relations','save-workspace-relation','remove-workspace-relation']) assert(source.includes("'"+action+"'"), 'missing '+action);
 assert.match(source, /data:image\/svg\+xml;base64,/);
 assert.doesNotMatch(source, /sectionText/);
-assert.match(source, /onClick:\(\)=>generateDocument\(activeDocPath\)/, 'generate is a separate explicit button');
+assert.match(source, /void generateDocument\(primary\)/, 'generate is a separate explicit button');
 assert.equal(/addManual\(\)[\s\S]{0,300}generate-document/.test(source), false, 'attach does not trigger generation');
 assert.equal(/previewDescription\([^)]*\)[\s\S]{0,500}generate-document/.test(source), false, 'generation is not chained to description drafting');
-assert.equal(/document\.(querySelector|getElementById|createElement)/.test(source), false, 'no global DOM lookups');
+// Only the optional document window may reach for its own DOM; the dialog
+// itself still must not query or create nodes on the host document.
+assert.equal([...source.matchAll(/document\.(querySelector|getElementById|createElement)/g)].every(match=>{
+  const line=source.slice(source.lastIndexOf('\n',match.index)+1,source.indexOf('\n',match.index));
+  return /target\.document/.test(line);
+}), true, 'no global DOM lookups outside the document window');
 assert.equal(/window\.(document|location)\./.test(source), false, 'no DOM outside the component');
 
 // Deletion coalescing still loads and behaves after the UI edit.

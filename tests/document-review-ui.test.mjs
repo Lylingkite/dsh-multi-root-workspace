@@ -114,28 +114,72 @@ assert.match(source, /onClick:\(\)=>previewProposal\(item\.id\)/, 'preview actio
 assert.match(source, /catch\(e\) \{ if \(mounted\.current\) setError\(e\.message\); \}/, 'preview failure surfaces error');
 assert.match(source, /setPreviewFor\(null\); return; \}\s*setPreviewFor\(preview\)/, 'invalid preview does not become a confirmable state');
 assert.match(source, /error && h\('p',\{className:'mr-error',role:'alert'\},error\)/, 'errors rendered as alert');
-const applyRefresh = source.match(/const applyProposal = async[\s\S]{0,820}?loadDocuments\(request\.sessionId, request\.workspaceId\);\s*loadProposals\(request\.sessionId, request\.workspaceId\)/);
+const applyRefresh = source.match(/const applyProposal = async[\s\S]{0,820}?loadDocuments\(request\.sessionId, request\.workspaceId,\{afterChange:true\}\);\s*loadProposals\(request\.sessionId, request\.workspaceId\)/);
 assert(applyRefresh, 'apply success refreshes documents and proposals');
 const dismissRefresh = source.match(/const dismissProposal = async[\s\S]{0,700}?loadProposals\(request\.sessionId, request\.workspaceId\)/);
 assert(dismissRefresh, 'dismiss success refreshes proposals');
 
 // Overview: displayed from the documents response, null-safe; top-level README
 // and project documents remain in the same panel (not replaced).
-assert.match(source, /setOverview\(typeof value\?\.overview === 'string' && value\.overview \? value\.overview : null\)/, 'overview read from documents response, null-safe');
-assert.match(source, /setOverviewError\(typeof value\?\.overviewError === 'string' && value\.overviewError \? value\.overviewError\.slice\(0, 300\) : null\)/, 'overviewError is bounded and null-safe');
+assert.ok(source.replace(/\s+/g,'').includes("setOverview(typeofvalue?.overview==='string'&&value.overview?value.overview:null)"),'overview read from documents response, null-safe');
+assert.ok(source.replace(/\s+/g,'').includes("setOverviewError(typeofvalue?.overviewError==='string'&&value.overviewError?value.overviewError.slice(0,300):null)"),'overviewError is bounded and null-safe');
 assert.match(source, /overviewError && h\('p',\{className:'mr-error',role:'alert'\}/, 'overview error is surfaced, not hidden');
 assert.match(source, /t\('overviewMissing'\)/, 'missing overview has an explicit state');
 // The dialog now separates folders, notes, scan/proposals and relationships.
 assert.match(source, /hidden:tab!=='docs'\},docPanel\)/, 'notes tab shows the project documents');
 assert.match(source, /hidden:tab!=='scan'\},[\s\S]{0,200}?baselinePanel[\s\S]{0,120}?proposalPanel/, 'scan tab shows progress and proposals');
 assert.match(source, /t\('docPath'\)/, 'project document section retained');
+// The dialog is a control surface. Rendering the whole document into it made the
+// panel unreadable and duplicated what the model already receives.
+assert.doesNotMatch(source, /h\('pre',\{className:'mr-doc-preview','aria-label':t\('overview'\)\},overview\)/, 'overview text is not rendered in full');
+assert.doesNotMatch(source, /h\('pre',\{className:'mr-doc-preview','aria-label':t\('docPath'\)\},overview\)/, 'document text is not rendered in full');
+assert.match(source, /t\('docReady'\)/, 'presence is reported without dumping the text');
 
 // Generated copy describes a real bounded scan instead of invented markers.
-assert.match(source, /generateHint: '[^']*DSH-WORKSPACE\.md[^']*附加目录[^']*不读取源码正文/, 'zh generate copy explains the single workspace document');
-assert.match(source, /generateHint: '[^']*DSH-WORKSPACE\.md[^']*additional folders[^']*Only structure is sent/, 'en generate copy explains the single workspace document');
+assert.match(source, /generateHint: '[^']*DSH-WORKSPACE\.md[^']*附加目录[^']*有界读取入口文档/, 'zh generate copy explains the single workspace document');
+assert.match(source, /generateHint: '[^']*DSH-WORKSPACE\.md[^']*additional folders[^']*Bounded document excerpts/, 'en generate copy explains the single workspace document');
 
 // No innerHTML injection anywhere in the client bundle.
 assert.doesNotMatch(source, /innerHTML/, 'innerHTML is forbidden');
 assert.doesNotMatch(source, /dangerouslySetInnerHTML/, 'dangerouslySetInnerHTML is forbidden');
 
+// Raw half-rendered text was removed on purpose; the panel no longer dumps
+// document sections, so no coverage preview or its state may come back.
+// The full document is rendered as parsed Markdown and can be edited in place.
+// The client loader only resolves registered module ids, so a sibling-file
+// require would throw and silently remove the whole plugin UI.
+assert.doesNotMatch(source,/require\('@local\/dsh-multi-root\//,'no sibling-file require in the client bundle');
+assert.match(source,/function markdownEditorModel/,'markdown parser is inlined');
+assert.match(source,/h\(RenderedMarkdownEditor,\{text:draft/,'document is rendered and edited in full');
+assert.match(source,/className:'mr-page'/,'the document has its own page');
+// The default path uses the Host's native file-opening API, never a popup or
+// a silent overlay fallback. The explicitly selected built-in editor is a
+// native opaque modal top layer, isolated from the chat's stacking context.
+assert.match(source,/action:'open-workspace-editor'/,'external editor uses authorized backend launch with sanitized environment');
+assert.doesNotMatch(source,/api\.openWorkspacePath/,'do not inherit desktop Node mode through the unpatched native Remote');
+assert.doesNotMatch(source,/window\.open\(|createRoot\(|ReactDOMClient|docWindowRef/);
+assert.match(source,/h\('dialog',\{className:'mr-page'/);
+assert.match(source,/dialog\.showModal\(\)/);
+assert.match(source,/ReactDOM\.createPortal\(h\(DocumentPage/);
+assert.match(source,/\.mr-page[^}]*background:var\(--dsw-alias-bg-base\)/);
+assert.match(source,/--dsw-alias-bg-base:light-dark\(#fff,#1b1d22\)/);
+assert.match(source,/color-scheme:light dark/);
+assert.equal(source.match(/'data-mr-theme':/g).length,2);
+assert.match(source,/action:'save-workspace-index'[^}]+editToken/,'manual save uses the opening snapshot token');
+assert.match(source,/aria-current/,'the outline indicates the current section');
+assert.match(source,/beforeunload/,'unsaved edits are guarded');
+assert.match(source,/className:'mr-doc-more'/,'maintenance actions live in More');
+assert.match(source,/action:'workspace-index'/,'full text is requested for rendering');
+assert.doesNotMatch(source,/scanCoverage/,'no raw coverage text is rendered in the dialog');
+// New knowledge approvals are distinct from the legacy diff-preview protocol.
+assert.match(source,/action:'apply-knowledge-proposal',workspaceId:request\.workspaceId,proposalId:id/);
+assert.match(source,/item\.type==='knowledge'\?h\('button'/);
+assert.match(source,/item\.conflicts\.length>0/,'conflicts disable silent apply');
+assert.match(source,/action:'compact-workspace',workspaceId:request\.workspaceId,allowUnmanagedRewrite:tidyManualProse,allowManualProseRewrite:tidyManualProse/,'both manual rewrite flags follow the explicit unchecked-by-default checkbox');
+assert.match(source,/data-tidy-manual-prose/,'manual scope is separately visible');
+assert.match(source,/action:'document-operation-status'/,'progress polling uses the memory-only endpoint');
+assert.match(source,/if\(!state.successful\)setDocumentsState\('loading'\)/,'background refresh preserves last successful presence state');
+assert.doesNotMatch(source,/restore-workspace-backup|restoreBackup|restoreConfirm|backupAvailable|t\('restore'\)/,'backup restore has no UI or request entry');
+assert.match(source,/maintenance\.report/,'tidy report is visible');
+assert.match(source,/clearTimeout\(timer\)/,'serial maintenance polling is disposed');
 console.log('PASS: document review UI contract (baselines, overview, preview-before-apply, refresh, bounded helpers, no innerHTML)');

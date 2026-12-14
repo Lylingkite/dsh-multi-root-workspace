@@ -11,13 +11,24 @@ export function within(root, candidate) {
   const r = api.relative(root, candidate);
   return r === '' || (!r.startsWith('..' + api.sep) && r !== '..' && !api.isAbsolute(r));
 }
-const excluded = new Set(['.git','node_modules','.venv','venv','dist','.next','__pycache__']);
+const excluded = new Set(['.git','node_modules','.venv','venv','dist','.next','__pycache__','target','build']);
 export const rootCandidates = roots => [...new Set(roots.map(slash))].map(path => ({ path, kind: 'directory' }));
+// A project qualifier is resolved only against saved root names, never joined
+// as an arbitrary path. Both `etms file` and `etms/file` stay inside that root.
+export function scopeSearch(roots,query) {
+  const q=slash(query), match=/^([^/\s]+)([\s/]+)(.*)$/u.exec(q);
+  if(!match)return {roots,query:q};
+  const selected=roots.filter(root=>slash(root).replace(/\/$/u,'').split('/').at(-1).toLocaleLowerCase()===match[1].toLocaleLowerCase());
+  if(!selected.length)return {roots,query:q};
+  const needle=match[3].trim();
+  return {roots:selected,query:needle||slash(selected[0]).replace(/\/$/u,'')+'/'};
+}
 export function rankPaths(items, query, limit = 40) {
   const q = slash(query).toLocaleLowerCase();
+  const terms=q.split(/[\s/]+/u).filter(Boolean);
   return items.map((item, order) => {
     const p = slash(item.path).toLocaleLowerCase(), name = p.slice(p.lastIndexOf('/') + 1);
-    const score = name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : p.includes(q) ? 3 : 9;
+    const score = name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : p.includes(q) ? 3 : terms.length>1&&terms.every(term=>p.includes(term)) ? 4 : 9;
     return { item, score, order };
   }).filter(x => x.score < 9).sort((a,b) => a.score-b.score || a.order-b.order).slice(0,limit).map(x => x.item);
 }
@@ -75,7 +86,7 @@ export function createSearchCache(lifecycle, { ttl = 10000, maxKeys = 16 } = {})
 }
 export async function indexRoots(fs, roots, signal, maxEntries = 30000) {
   const all = rootCandidates(roots), seen = new Set(all.map(x=>x.path));
-  let visited = 0;
+  let visited = 0,truncated=false;
   // Each root has its own budget so an enormous first project cannot starve the others.
   const quota = Math.max(1,Math.floor(maxEntries/Math.max(1,roots.length)));
   for (const rootPath of roots) {
@@ -99,7 +110,9 @@ export async function indexRoots(fs, roots, signal, maxEntries = 30000) {
         if(entry.type==='directory')queue.push(entry.target);
       }
     }
+    if(count>=quota||visited>=maxEntries)truncated=true;
   }
+  Object.defineProperty(all,'truncated',{value:truncated});
   return all;
 }
 export async function searchRoots(fs, roots, query, signal, limit = 40) {
@@ -107,7 +120,7 @@ export async function searchRoots(fs, roots, query, signal, limit = 40) {
   const q=slash(query);
   if(q.split('/').includes('..'))return [];
   if(!q)return rootCandidates(roots); // @ opens the project chooser, no filesystem I/O.
-  if(!absolutePath(q))return rankPaths(await indexRoots(fs,roots,signal),q,limit);
+  if(!absolutePath(q))return searchMatchingRoots(fs,roots,q,signal,limit);
   const candidates=[],seen=new Set();
   for(const rootPath of roots) {
     if(!within(rootPath,q))continue;
@@ -129,4 +142,38 @@ export async function searchRoots(fs, roots, query, signal, limit = 40) {
     } catch(error){signal?.throwIfAborted();continue;}
   }
   return candidates.sort((a,b)=>(a.kind==='directory'?0:1)-(b.kind==='directory'?0:1)||a.path.localeCompare(b.path)).slice(0,limit);
+}
+
+// Query-driven fallback for truncated indexes. Store matches, not the first N
+// paths; each root gets a bounded traversal so a large first project cannot
+// hide every file in a later project. It reads names/types only, no file body.
+export async function searchMatchingRoots(fs,roots,query,signal,limit=40,maxEntriesPerRoot=30000) {
+  const found=[],seen=new Set(),terms=slash(query).toLocaleLowerCase().split(/[\s/]+/u).filter(Boolean);
+  if(!terms.length||slash(query).split('/').includes('..'))return [];
+  for(const rootPath of roots){
+    signal?.throwIfAborted();let root;
+    try{root=await fs.resolve(rootPath,{signal});if((await fs.stat(root,signal))?.type!=='directory')continue;}catch(e){signal?.throwIfAborted();continue;}
+    const queue=[root];let count=0;
+    for(let cursor=0;cursor<queue.length&&count<maxEntriesPerRoot;cursor++){
+      signal?.throwIfAborted();let entries;
+      try{entries=await fs.listDir(queue[cursor],signal);}catch(e){signal?.throwIfAborted();continue;}
+      for(const entry of entries){
+        signal?.throwIfAborted();if(++count>maxEntriesPerRoot)break;
+        if(!['directory','file'].includes(entry.type)||(entry.type==='directory'&&excluded.has(entry.name))||!fs.contains(root,entry.target))continue;
+        const p=slash(fs.processPath(entry.target)),match=terms.every(term=>p.toLocaleLowerCase().includes(term));
+        if(!match&&entry.type!=='directory')continue;
+        let info;try{info=await fs.lstat(p,{},signal);}catch(e){signal?.throwIfAborted();continue;}
+        if(info?.type==='symlink')continue;
+        if(match&&!seen.has(p)){
+          seen.add(p);found.push({path:p,kind:entry.type});
+          if(found.length>limit*4){
+            const best=rankPaths(found,query,limit);found.splice(0,found.length,...best);
+            seen.clear();for(const item of best)seen.add(item.path);
+          }
+        }
+        if(entry.type==='directory')queue.push(entry.target);
+      }
+    }
+  }
+  return rankPaths(found,query,limit);
 }
