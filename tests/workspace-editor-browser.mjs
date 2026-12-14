@@ -33,11 +33,12 @@ const script=String.raw`
   window.confirm=()=>{throw new Error('window.confirm must not be used')};
   window.__ModuleLoader__={load:def=>{definitions=def}};
   const entry=document.createElement('script');entry.src='./client.js';await new Promise((resolve,reject)=>{entry.onload=resolve;entry.onerror=reject;document.head.append(entry)});
-  const remote={session:{
+  let catalogRequests=0;
+  const remote={models:{catalog:async()=>{catalogRequests++;return {ok:true,value:{groups:[{id:'test-provider',name:'Testing',models:[{id:'basic'},{id:'org/fast',name:'Fast'}]}],failures:[]}}}},session:{
     canOpenWorkspacePath:async()=>({ok:true,value:true}),
     workspacePathApplications:async args=>{nativeCalls.push(['query',args]);return {ok:true,value:[{id:'D:\\Microsoft VS Code\\Code.exe',name:'Visual Studio Code',default:true},{id:'C:\\Windows\\notepad.exe',name:'Notepad'}]}},
     openWorkspacePath:async args=>{nativeCalls.push(['open',args]);return launchError?{ok:false,error:{message:'refused'}}:{ok:true,value:{opened:true}}},
-    modelCatalog:async()=>({ok:true,value:{groups:[]}})
+    modelCatalog:async()=>{throw Error('old endpoint must not run')}
   },commands:{execute:async(_id,line)=>{
     const args=JSON.parse(line.slice('/workspace-folders '.length));const ok=payload=>({ok:true,value:{result:{kind:'success',text:JSON.stringify(payload)}}});
     switch(args.action){
@@ -74,7 +75,7 @@ const script=String.raw`
   }}};
   const slots={inject:(_,fn)=>fn(),register:(def,component)=>{if(def.name==='shell.overlay')overlay={def,component};if(def.name==='settings.section')settings={def,component};return ()=>{}}};
   const ctx={effect:fn=>fn(),inputTriggers:{register:()=>()=>{}},
-    inject:(names,fn)=>fn({slots,configForms:{get:()=>store},get:n=>n==='remote.session'?remote.session:remote}),
+    inject:(names,fn)=>fn({slots,configForms:{get:()=>store},get:n=>n==='remote'?remote:remote[n.split('.')[1]]}),
     locale:{register:(_,value)=>{locale=value.en},bind:()=>k=>locale[k]??k},
     get:name=>name==='remote.session'?remote.session:undefined,contextMenus:{register:def=>{menu=def}},slots,uiWorkspace:{connectWorkspace:async()=> 'session'},remote};
   definitions.factory(id=>{if(id==='react')return React;if(id==='react-dom')return ReactDOM;throw new Error('unregistered module '+id)}).apply(ctx);
@@ -209,6 +210,17 @@ const script=String.raw`
     await wait(()=>!settingsHost.querySelector('.mr-ms-save').disabled,'theme cannot save');settingsHost.querySelector('.mr-ms-save').click();
     await wait(()=>prefs.workspaceTheme===mode,'theme not persisted');check(settingsPatches.at(-1).length===1,'theme modified unrelated settings');
   }
+  const provider=settingsHost.querySelector('[data-note-provider]'),model=settingsHost.querySelector('[data-note-model]');
+  await wait(()=>!provider.disabled&&provider.options.length===2,'provider list unavailable');
+  check(!provider.value&&model.disabled&&!prefs.documentModel,'model selected without consent');
+  provider.value='test-provider';provider.dispatchEvent(new Event('change',{bubbles:true}));
+  await wait(()=>!model.disabled&&model.options.length===2,'models not populated');
+  model.value='org/fast';model.dispatchEvent(new Event('change',{bubbles:true}));
+  await wait(()=>!settingsHost.querySelector('.mr-ms-save').disabled,'cannot save model');settingsHost.querySelector('.mr-ms-save').click();
+  await wait(()=>prefs.documentModel==='test-provider/org/fast','model route not saved');
+  const reloadModels=[...settingsHost.querySelectorAll('button')].find(b=>['Reload models','重新加载模型'].includes(b.textContent));
+  await wait(()=>!reloadModels.disabled,'cannot reload');reloadModels.click();
+  await wait(()=>catalogRequests>=2&&!provider.disabled&&model.value==='org/fast','saved selection lost on reload');
   check(saves.length===2&&text===original.replace('**Orders**','**Dispatch**'),'settings wrote the document');
   result.textContent='PASS_BROWSER_EXTERNAL_EDITOR_AND_MODAL';
 })().catch(error=>{document.getElementById('result').textContent='FAIL_BROWSER_EXTERNAL_EDITOR_AND_MODAL: '+(error.stack??error)});

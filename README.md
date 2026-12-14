@@ -1,6 +1,6 @@
 # 多文件夹工作区 · DeepSeek Harness
 
-**版本 1.2.0** · 插件包名 `@local/dsh-multi-root` · [版本发布页](https://github.com/Lylingkite/dsh-multi-root-workspace/releases)
+**版本 1.2.1** · 插件包名 `@local/dsh-multi-root` · [版本发布页](https://github.com/Lylingkite/dsh-multi-root-workspace/releases)
 
 在同一个 DeepSeek Harness（DSH）会话里搜索和引用多个项目的文件。项目可以分散在不同目录，不必移动代码、合并 Git 仓库或创建软链接。支持 Windows 本地目录和通过 `dsh-wsl-bridge` 连接的 WSL 工作区。
 
@@ -14,7 +14,7 @@
 
 ### 方式一：通过 DSH 界面安装
 
-1. 在 [GitHub Releases](https://github.com/Lylingkite/dsh-multi-root-workspace/releases) 中找到目标版本。如果该版本提供了安装附件，复制 **`local-dsh-multi-root-1.2.0.tgz`** 的下载链接。不要选择 GitHub 自动生成的 `Source code` 压缩包。
+1. 在 [GitHub Releases](https://github.com/Lylingkite/dsh-multi-root-workspace/releases) 中找到目标版本。如果该版本提供了安装附件，复制 **`local-dsh-multi-root-1.2.1.tgz`** 的下载链接。不要选择 GitHub 自动生成的 `Source code` 压缩包。
 2. 打开 DSH 的 **插件 → 添加插件**，粘贴下载链接并确认安装。如果只有源码，使用下方的方式二。
 3. 完全退出并重新启动 DSH。打开工作区菜单，确认出现 **编辑工作区**；在 **设置 → 多文件夹工作区** 中可以配置模型、编辑器和主题。
 
@@ -29,16 +29,16 @@ dsh plugin --profile desktop add "<安装包的完整 HTTPS 下载地址>"
 适用于尚未发布安装附件，或需要自行核对源码的情况。准备 Git、Node.js 和 npm。以下命令在已能运行 `dsh` 的 Bash 终端执行：
 
 ```sh
-git clone --branch v1.2.0 --depth 1 https://github.com/Lylingkite/dsh-multi-root-workspace.git
+git clone --branch v1.2.1 --depth 1 https://github.com/Lylingkite/dsh-multi-root-workspace.git
 cd dsh-multi-root-workspace
 npm pack
-dsh plugin --profile desktop add "file:$PWD/local-dsh-multi-root-1.2.0.tgz"
+dsh plugin --profile desktop add "file:$PWD/local-dsh-multi-root-1.2.1.tgz"
 ```
 
 如果已有本地源码，直接在对应版本的仓库根目录执行 `npm pack` 即可。安装时，路径必须能被**运行 DSH 的宿主**访问。例如，在 WSL 中打包、Windows 桌面端使用时，先将安装包复制到 Windows 目录，再从 Windows 的 DSH CLI 安装：
 
 ```sh
-dsh plugin --profile desktop add "file:D:/Plugins/local-dsh-multi-root-1.2.0.tgz"
+dsh plugin --profile desktop add "file:D:/Plugins/local-dsh-multi-root-1.2.1.tgz"
 ```
 
 安装包包含插件源码和配置，安装环境仍需能够解析插件依赖。若宿主提示版本不兼容，先核对 DSH 版本和插件依赖，不要强制跳过兼容检查。
@@ -47,7 +47,7 @@ dsh plugin --profile desktop add "file:D:/Plugins/local-dsh-multi-root-1.2.0.tgz
 
 在同一配置下安装目标版本并重启。升级前建议提交或备份已有工作区说明。插件接管本地文件引用，安装补丁会禁用原有的 `file-reference-local`，避免两套 `@` 菜单同时出现。卸载后若原生引用没有恢复，请检查该项是否已重新启用。
 
-从旧版升级到 1.2.0 后，原先的 VS Code 专用选项会回退到内置编辑器。已经明确选择系统默认应用或已注册应用的配置仍可使用。旧说明不会在启动时被强制重写。
+从 1.2.0 起，原先的 VS Code 专用选项会回退到内置编辑器。已经明确选择系统默认应用或已注册应用的配置仍可使用。旧说明不会在启动时被强制重写。
 
 ## 关联文件夹
 
@@ -157,6 +157,7 @@ dsh plugin --profile desktop add "file:D:/Plugins/local-dsh-multi-root-1.2.0.tgz
 | 安装后没有“编辑工作区” | 检查安装使用的配置名、插件启用状态和兼容性，然后完全退出并重启 DSH |
 | `@` 找不到文件 | 确认目录已保存，尝试 `@项目名/` 逐层定位，检查是否位于被跳过的构建目录 |
 | WSL 目录无法打开 | 核对当前会话是否使用 WSL、桥接发行版是否匹配、路径是否为该发行版内的绝对路径 |
+| 供应商只有“不使用模型” | 1.2.1 已适配新版 DSH 模型目录。先在 DSH 模型设置中启用供应商，再回到插件设置点击“重新加载模型”。若提示加载失败，请检查宿主连接和访问权限。 |
 | 自动维护没有立即写入 | 检查开关、模型、主索引和写权限；确认是否达到触发条件，或内容是否缺少直接证据 |
 | 新项目只有目录路径 | 没有找到足够明确的职责描述。可在内置编辑器中补充，或在对话中确认事实后手动提取 |
 | 保存时提示原文变化或校验失败 | 保留当前编辑内容，重新读取磁盘版本，比较外部修改和托管标记，再手动合并 |

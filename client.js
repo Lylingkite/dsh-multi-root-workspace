@@ -708,7 +708,7 @@ window.__ModuleLoader__.load({
         editorTitle:'说明文档编辑器',editorHelp:'默认在工作区内编辑。只有选择外部应用后才会在电脑上打开。',editorSystem:'系统默认应用',editorCustom:'其他已注册应用',editorBuiltin:'内置编辑弹框',editorApplication:'系统已注册的应用标识',editorApplicationHint:'填写已注册的应用 ID',editorRegisteredOnly:'只接受系统为 Markdown 注册的应用标识（Windows 通常为可执行路径）；不是命令行，不支持附加参数。',
         provider:'供应商', model:'模型', clear:'清除', off:'不使用模型',
         loading:'正在加载设置和模型…', unavailable:'当前无法读取插件设置或模型目录。',
-        empty:'没有可选模型，请先在「设置 → 模型」启用供应商。',
+        catalogFailed:'获取模型列表失败，请检查宿主连接和访问权限后点击「重新加载模型」。',partial:'部分供应商加载失败，可点击「重新加载模型」重试。',empty:'没有可选模型，请先在「设置 → 模型」启用供应商。',
         missing:'当前模型不可用，请重新选择。', choose:'请选择模型',
         save:'保存', discard:'放弃修改', saved:'已保存', failure:'保存失败，请重试。', reload:'重新加载模型'
       },
@@ -721,7 +721,7 @@ window.__ModuleLoader__.load({
         editorTitle:'Document editor',editorHelp:'Edit here by default. Choose an external application to open on the host.',editorSystem:'System default application',editorCustom:'Other registered application',editorBuiltin:'Built-in edit dialog',editorApplication:'Registered application ID',editorApplicationHint:'Registered application ID',editorRegisteredOnly:'Use the OS-registered Markdown application ID (typically the executable path on Windows). Not a shell command; additional arguments are not supported.',
         provider:'Provider', model:'Model', clear:'Clear', off:'Disable generation',
         loading:'Loading settings and models…', unavailable:'Plugin settings or the model catalog are unavailable.',
-        empty:'No models available. Enable a provider in Settings → Models.',
+        catalogFailed:'Could not load models. Check the host connection and permissions, then reload models.',partial:'Some providers failed to load. Reload models to retry.',empty:'No models available. Enable a provider in Settings → Models.',
         missing:'The current model is unavailable. Choose another model.', choose:'Select a model',
         save:'Save', discard:'Discard', saved:'Saved', failure:'Could not save. Try again.', reload:'Reload models'
       }
@@ -730,6 +730,20 @@ window.__ModuleLoader__.load({
       if (typeof value !== 'string' || !value) return {provider:'',model:''};
       const i = value.indexOf('/');
       return i < 0 ? {provider:value,model:''} : {provider:value.slice(0,i),model:value.slice(i+1)};
+    }
+    async function readModelCatalog(ctx) {
+      // Look up the endpoint on every reload. Older hosts expose it on Session.
+      const models=ctx.get('remote.models') ?? ctx.get('remote')?.models;
+      let response;
+      if(typeof models?.catalog==='function')response=await models.catalog();
+      else {
+        const session=ctx.get('remote.session') ?? ctx.get('remote')?.session;
+        if(typeof session?.modelCatalog!=='function')throw Error('Model catalog unavailable');
+        response=await session.modelCatalog();
+      }
+      if(!response?.ok||!Array.isArray(response.value?.groups))throw Error('Model catalog unavailable');
+      const {groups,failures}=response.value;
+      return {groups,partial:Array.isArray(failures)&&failures.length>0};
     }
     function modelOptions(groups) {
       const seen = new Set();
@@ -799,7 +813,7 @@ window.__ModuleLoader__.load({
         Promise.resolve().then(loadCatalog).then(value=>{if(live)setCatalog(value);},()=>{if(live)setCatalog(false);});
         return ()=>{live=false;};
       }, [forms,loadCatalog,revision]);
-      const groups = modelOptions(catalog);
+      const groups = modelOptions(catalog?.groups);
       const saved = typeof snap.value?.documentModel === 'string' ? snap.value.documentModel : '';
       const savedRoute = savedModelRoute(saved,groups);
       const provider = edit ? edit.provider : savedRoute.provider;
@@ -811,7 +825,7 @@ window.__ModuleLoader__.load({
       const savedApplication=typeof snap.value?.documentEditorApplication==='string'?snap.value.documentEditorApplication:'';
       const editorValue=editorDraft??savedEditor;
       const applicationValue=applicationDraft??savedApplication;
-      const modelDirty=(edit!==null||selectable)&&value!==saved;
+      const modelDirty=edit!==null&&value!==saved;
       const editorDirty=editorValue!==savedEditor||applicationValue!==savedApplication;
       const editorValid=['system','builtin','custom'].includes(editorValue)&&(editorValue!=='custom'||(applicationValue.trim().length>0&&!/[\u0000-\u001f\u007f]/u.test(applicationValue)));
       const savedNoteTurns=Number.isInteger(snap.value?.noteTurnCount)&&snap.value.noteTurnCount>=1&&snap.value.noteTurnCount<=30?snap.value.noteTurnCount:5;
@@ -860,12 +874,12 @@ window.__ModuleLoader__.load({
           h('h3',null,t('subtitle')),
         h('div',{className:'mr-ms-card'},
           h('label',{className:'mr-ms-field'},h('span',null,t('provider')),
-            h('select',{value:provider,disabled:busy,onChange:e=>{setProvider(e.target.value);setStatus('');}},
+            h('select',{'data-note-provider':true,value:provider,disabled:busy||!canWrite||!groups.length,onChange:e=>{setProvider(e.target.value);setStatus('');}},
               h('option',{value:''},t('off')),
               provider && !groups.some(g=>g.id===provider) && h('option',{value:provider,disabled:true},provider),
               ...groups.map(g=>h('option',{key:g.id,value:g.id},g.label+' ('+g.id+')')))),
           h('label',{className:'mr-ms-field'},h('span',null,t('model')),
-            h('select',{value:model,disabled:busy||!provider,onChange:e=>{setModel(e.target.value);setStatus('');}},
+            h('select',{'data-note-model':true,value:model,disabled:busy||!canWrite||!provider||!models.length,onChange:e=>{setModel(e.target.value);setStatus('');}},
               !model && h('option',{value:'',disabled:true},provider?t('choose'):'—'),
               model && !models.some(m=>m.id===model) && h('option',{value:model,disabled:true},model),
               ...models.map(m=>h('option',{key:m.id,value:m.id},m.label)))),
@@ -897,9 +911,11 @@ window.__ModuleLoader__.load({
             h('input',{'data-note-turns':true,type:'number',min:1,max:30,step:1,value:noteTurnsValue,disabled:busy||!canWrite,onChange:e=>{markEdit();setNoteTurnsDraft(e.target.value);setStatus('');}})),
           h('p',{className:'mr-ms-note'},t('noteTurnsHint'))),
         (catalog===null || snap.status==='loading') && h('p',{className:'mr-ms-note',role:'status'},t('loading')),
-        ((catalog!==null && snap.status!=='ready') || (snap.status==='ready'&&!snap.writable) || catalog===false) && h('p',{className:'mr-ms-note',role:'status'},t('unavailable')),
-        Array.isArray(catalog) && !groups.length && h('p',{className:'mr-ms-note',role:'status'},t('empty')),
-        Array.isArray(catalog) && provider && model && !selectable && h('p',{className:'mr-ms-note',role:'status'},t('missing')),
+        ((catalog!==null && snap.status!=='ready') || (snap.status==='ready'&&!snap.writable)) && h('p',{className:'mr-ms-note',role:'status'},t('unavailable')),
+        catalog===false && h('p',{className:'mr-ms-note',role:'alert'},t('catalogFailed')),
+        catalog?.partial && h('p',{className:'mr-ms-note',role:'status'},t('partial')),
+        catalog && !catalog.partial && !groups.length && h('p',{className:'mr-ms-note',role:'status'},t('empty')),
+        catalog && provider && model && !selectable && h('p',{className:'mr-ms-note',role:'status'},t('missing')),
         status && h('p',{className:'mr-ms-note',role:status==='failure'?'alert':'status'},t(status)),
         h('footer',null,
           h('button',{type:'button',disabled:saving||snap.status==='loading',onClick:reload},t('reload')),
@@ -1462,14 +1478,8 @@ window.__ModuleLoader__.load({
         };
         ctx.effect(()=>ctx.locale.register(NS,{en:localeEntries('en'),zh:localeEntries('zh')}));
         const pickText = () => (typeof navigator !== 'undefined' && (navigator.language||'').toLowerCase().startsWith('zh') ? settingsText.zh : settingsText.en);
-        ctx.inject(['configForms','remote.session'], child => {
-          const loadCatalog = async () => {
-            const remote = child.get('remote.session') ?? child.get('remote')?.session;
-            if (!remote || typeof remote.modelCatalog !== 'function') throw new Error('Model catalog unavailable');
-            const response = await remote.modelCatalog();
-            if (!response?.ok) throw new Error('Model catalog unavailable');
-            return response.value?.groups ?? [];
-          };
+        ctx.inject(['configForms','remote'], child => {
+          const loadCatalog = () => readModelCatalog(child);
           return child.slots.inject('settings.section',()=>{
             const iconOff = child.slots.inject('settings.section.icon',()=>child.slots.register({
               name:'settings.section.icon', id:SETTINGS_ID, locale:NS

@@ -6,7 +6,7 @@ const source = await fs.readFile(new URL('../client.js', import.meta.url), 'utf8
 const start = source.indexOf('    function documentPaths(');
 const end = source.indexOf('    class SettingsBoundary', start);
 assert(start >= 0 && end > start, 'UI helpers not found');
-const {documentPaths,documentCanGenerate,modelOptions,splitRoute,savedModelRoute,modelValue} = new Function(source.slice(start,end)+'\nreturn {documentPaths,documentCanGenerate,modelOptions,splitRoute,savedModelRoute,modelValue};')();
+const {documentPaths,documentCanGenerate,readModelCatalog,modelOptions,splitRoute,savedModelRoute,modelValue} = new Function(source.slice(start,end)+'\nreturn {documentPaths,documentCanGenerate,readModelCatalog,modelOptions,splitRoute,savedModelRoute,modelValue};')();
 assert.doesNotMatch(source,/action:'describe'/);
 assert.doesNotMatch(source,/className:'mr-description'/);
 // Per-folder markdown paths: every saved root is listed, stale host rows are dropped,
@@ -55,7 +55,15 @@ assert.match(source, /hidden:tab!=='docs'\},docPanel\)/, 'notes tab holds only t
 assert(source.includes('README.md'));
 assert.doesNotMatch(source,/action:'document-settings'|settingsPanel|setModelDraft/);
 assert.match(source,/name:'settings.section'/);
-assert.match(source,/modelCatalog\(\)/);
+const catalogGroups=[{id:'example',models:[{id:'org/model'}]}];
+const modern={catalog:async()=>({ok:true,value:{groups:catalogGroups,failures:[]}})};
+const legacy={modelCatalog:async()=>({ok:true,value:{groups:catalogGroups}})};
+const services=map=>({get:key=>map[key]});
+for(const endpoints of [{'remote.models':modern},{remote:{models:modern}},{'remote.session':legacy}]){
+  assert.deepEqual(await readModelCatalog(services(endpoints)),{groups:catalogGroups,partial:false});
+}
+await assert.rejects(readModelCatalog(services({'remote.models':{catalog:async()=>({ok:false})},'remote.session':legacy})),/unavailable/);
+assert.equal((await readModelCatalog(services({'remote.models':{catalog:async()=>({ok:true,value:{groups:[],failures:[{}]}})}}))).partial,true);
 assert.deepEqual(modelOptions([{id:'p',name:'Provider',models:[{id:'org/m',name:'Model'},{id:'org/m'},null]}]),[{id:'p',label:'Provider',models:[{id:'org/m',label:'Model'}]}]);
 assert.deepEqual(splitRoute('workbuddy/hy4flash-free'),{provider:'workbuddy',model:'hy4flash-free'});
 assert.deepEqual(splitRoute(''),{provider:'',model:''});
