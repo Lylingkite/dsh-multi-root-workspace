@@ -1,3 +1,4 @@
+import { FileReferenceService } from '@deepseek-ai/dsh-file-reference';
 import {collectClues,createNoteQueue} from './note-queue.js';
 import {folderFacts} from './folder-facts.js';
 import { DEFAULT_NOTE_TURNS, MAX_NOTE_TURNS, noteTurnCount, eligibleNoteTurn, readNoteHistory } from './workspace-note-history.js';
@@ -1072,7 +1073,16 @@ export function apply(ctx, config = {}) {
     }
   }));
   ctx.provide('multiRootWorkspace', operations);
-  ctx.provide('fileReferences', { list: createCompletionQueue(operations.search, lifecycle.signal) });
+  // The composer calls fileReferences/list through Typert. A plain object
+  // with list() works locally but has no remote binding or method metadata.
+  const complete = createCompletionQueue(operations.search, lifecycle.signal);
+  if (typeof ctx.plugin === 'function') {
+    ctx.plugin(class MultiRootFileReferences extends FileReferenceService {
+      list(agent, query, signal) { return complete(agent, query, signal); }
+    });
+  } else {
+    ctx.provide('fileReferences', { list: complete });
+  }
   ctx.effect(() => ctx.commands.register({
     name:'workspace-note',
     description:'确认了新功能、入口、项目关系或行为变化后使用；按设置轮数生成候选，逐条确认才写入（无需参数）',
