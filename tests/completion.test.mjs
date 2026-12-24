@@ -5,8 +5,8 @@ import { apply } from '../index.js';
 const w={id:'w',path:'\\\\wsl.localhost\\Ubuntu-22.04\\home\\me\\work1',title:'WSL',sessionIds:['s']};
 const agent={id:'s',session:{id:'s',header:{cwd:w.path}}};
 const events={}, services={};let spawns=0,truncated=false;
-const root=new Context();let provider;
-const ctx={plugin:service=>provider=root.plugin(service),fiber:{entry:{}},effect:f=>f(),provide:(k,v)=>services[k]=v,on:(k,f)=>events[k]=f,
+const root=new Context();
+const ctx={fiber:{entry:{}},effect:f=>f(),provide:(k,v)=>{services[k]=v;if(k==='fileReferences')root.provide(k,v);},on:(k,f)=>events[k]=f,
  fs:{resolve:()=>{throw new Error('Windows fs must not be used for WSL completion');}},
  workingDirectory:{get:()=>w.path},agentPresets:{presetForSession:()=> 'standard'}, // completion before WSL preset composition
  workspaceRegistry:{get:()=>w,list:()=>[w]},configEditor:{configuration:()=>[]},
@@ -15,8 +15,8 @@ const ctx={plugin:service=>provider=root.plugin(service),fiber:{entry:{}},effect
  const items=truncated&&req.action==='search'&&req.query==='SmUserAssignController'?[{path:'/home/me/work2/src/SmUserAssignController.java',kind:'file'}]:req.action==='index'?[{path:'/home/me/work1/needle.txt',kind:'file'},{path:'/home/me/work2/needle.sql',kind:'file'}].filter(item=>req.roots.some(root=>item.path.startsWith(root+'/'))):[{path:'/home/me/work2/child',kind:'directory'}];return {done:Promise.resolve({exitCode:0}),collected:{stdout:{readFrom:()=>({text:'__DSH_MULTI_ROOT_JSON__'+JSON.stringify({items,truncated}),lossy:false})},stderr:{readFrom:()=>({text:''})}}};}}
 };
 apply(ctx,{workspaces:{w:{environment:'wsl',wslDistro:'Ubuntu-22.04',primary:'/home/me/work1',roots:['/home/me/work2']}}});
-await provider;
-services.fileReferences=root.get('fileReferences');
+assert.equal(root.get('fileReferences'),services.fileReferences);
+assert.equal(root.reflect.props.fileReferences?.type,'service');
 assert.equal(services.fileReferences.typertRemote.namespace,'fileReferences');
 const endpoint=remoteMethods(services.fileReferences).find(m=>m.exportName==='list');
 assert.equal(endpoint?.method,'remoteList');
@@ -42,6 +42,4 @@ assert.deepEqual(deep,[{path:'/home/me/work2/src/SmUserAssignController.java',ki
 assert.deepEqual(await services.fileReferences.list(agent,'work2/SmUserAssignController',signal),deep,'slash project qualifier');
 assert.equal(spawns,before+3,'successive queries reuse the scoped index but run a cancellable fallback');
 
-await provider.dispose();
-assert.equal(root.get('fileReferences'),undefined);
 console.log('PASS: Typert remote list with bare @ and keyword search, WSL context fallback, zero-spawn root chooser, one WSL index across keystrokes, live navigation, invalidation');

@@ -20,23 +20,27 @@ import { supplementFolders, computeHash, applyPatch, findBlock, mergeGenerated, 
 import { chatFolderReferences, collectChatDocuments, readHostChatDocuments } from './chat-document.js';
 import { storedRelations, relationSnapshot, changeRelation, formatWorkspaceRelations } from './workspace-relations.js';
 
-// DSH 0.3.0-rc.2+ exposes a Typert-bound FileReferenceService, while older
-// releases only need a plain fileReferences provider. Resolve the optional
-// host base class defensively so a missing/changed package never blocks load.
-let FileReferenceBase = null;
-try {
-  const reference = await import('@deepseek-ai/dsh-file-reference');
-  FileReferenceBase = reference?.FileReferenceService ?? reference?.default ?? null;
-} catch { /* no host file-reference package: use the plain provider below */ }
-
-export function fileReferenceProvider(complete, Base = null) {
-  if (typeof Base === 'function' && typeof Base.prototype?.remoteList === 'function') {
-    return class MultiRootFileReferences extends Base {
-      list(agent, query, signal) { return complete(agent, query, signal); }
-    };
+// Hosts since DSH 0.3.0-rc.2 discover Remote services through Typert bindings
+// and method descriptors. Older releases only need the same object's list()
+// method. Building this provider locally works across versions without
+// importing any host-only package (which may be absent or moved between DSH
+// releases). The descriptor key and shape are the protocol's v1 contract.
+const REMOTE_METHODS_KEY = '@deepseek-ai/dsh-typert-protocol/remote-methods';
+export class MultiRootFileReferences {
+  constructor(complete) {
+    this.complete = complete;
+    this.typertRemote = Object.freeze({ service: this, serviceKey: 'fileReferences', namespace: 'fileReferences' });
   }
-  return { list: complete };
+  list(agent, query, signal) { return this.complete(agent, query, signal); }
+  remoteList(agent, query, signal) { return this.list(agent, query, signal); }
 }
+Object.defineProperty(MultiRootFileReferences.prototype, REMOTE_METHODS_KEY, {
+  value: Object.freeze({ version: 1, methods: Object.freeze([
+    Object.freeze({ method: 'remoteList', exportName: 'list', invocation: Object.freeze({ kind: 'direct' }) }),
+  ]) }),
+  enumerable: false, configurable: false, writable: false,
+});
+
 const AUTO_KINDS = new Set(['role','relationship']);
 const FILE_REFERENCE_PROMPT = 'Tokens prefixed with @ are paths explicitly referenced by the user. Absolute paths identify host files or directories; relative paths resolve from the workspace root. A trailing slash marks a directory: list it when its contents matter. Read files when their contents are needed; a reference alone does not mean its contents have been read. Quoted @ paths may contain spaces. Adding workspace folders does not grant write permissions.';
 
@@ -1090,15 +1094,10 @@ export function apply(ctx, config = {}) {
     }
   }));
   ctx.provide('multiRootWorkspace', operations);
-  // Newer hosts call fileReferences/list through Typert and need the bound
-  // service subclass; older hosts accept a plain provider object.
+  // The same provider exposes list() for legacy hosts and remoteList() with
+  // Typert metadata for newer hosts that call fileReferences/list remotely.
   const complete = createCompletionQueue(operations.search, lifecycle.signal);
-  const referenceProvider = fileReferenceProvider(complete, FileReferenceBase);
-  if (typeof referenceProvider === 'function' && typeof ctx.plugin === 'function') {
-    ctx.plugin(referenceProvider);
-  } else {
-    ctx.provide('fileReferences', referenceProvider);
-  }
+  ctx.provide('fileReferences', new MultiRootFileReferences(complete));
   ctx.effect(() => ctx.commands.register({
     name:'workspace-note',
     description:'确认了新功能、入口、项目关系或行为变化后使用；按设置轮数生成候选，逐条确认才写入（无需参数）',

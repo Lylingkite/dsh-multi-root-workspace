@@ -1,6 +1,6 @@
 # 多文件夹工作区 · DeepSeek Harness
 
-**版本 1.3.0** · 插件包名 `@local/dsh-multi-root` · [版本发布页](https://github.com/Lylingkite/dsh-multi-root-workspace/releases)
+**版本 1.3.1** · 插件包名 `@local/dsh-multi-root` · [版本发布页](https://github.com/Lylingkite/dsh-multi-root-workspace/releases)
 
 在同一个 DeepSeek Harness（DSH）会话里搜索和引用多个项目的文件。项目可以分散在不同目录，不必移动代码、合并 Git 仓库或创建软链接。支持 Windows 本地目录和通过 `dsh-wsl-bridge` 连接的 WSL 工作区。
 
@@ -12,11 +12,11 @@
 
 ## 安装与升级
 
-**兼容性：** 1.3.0 面向 DSH `0.2.2-rc.2` 至 `0.3.x`（含 `0.4.x` 预发布）声明兼容范围，不再绑定单个 rc 版本。插件在运行时自动检测宿主能力：新版 DSH 使用 Typert 绑定的 `FileReferenceService` 注册 `fileReferences/list`，旧版回退为普通 `fileReferences` 服务；模型目录同时兼容 `remote.models.catalog` 与旧版 `remote.session.modelCatalog`。宿主升级后无需等待插件同步更新，也无需重新生成工作区索引。
+**兼容性：** 1.3.1 面向 DSH `0.2.2-rc.2` 至 `0.3.x`（含 `0.4.x` 预发布）声明兼容范围，不再绑定单个 rc 版本。插件不导入宿主私有的文件引用包，而是在插件内直接提供 Typert v1 绑定和方法描述：新版 DSH 通过 `fileReferences/list` 远程调用 `remoteList()`，旧版继续使用普通 `list()`。模型目录同时兼容 `remote.models.catalog` 与旧版 `remote.session.modelCatalog`。宿主升级后无需等待插件同步更新，也无需重新生成工作区索引。
 
 ### 方式一：通过 DSH 界面安装
 
-1. 在 [GitHub Releases](https://github.com/Lylingkite/dsh-multi-root-workspace/releases) 中找到目标版本。如果该版本提供了安装附件，复制 **`local-dsh-multi-root-1.3.0.tgz`** 的下载链接。不要选择 GitHub 自动生成的 `Source code` 压缩包。
+1. 在 [GitHub Releases](https://github.com/Lylingkite/dsh-multi-root-workspace/releases) 中找到目标版本。如果该版本提供了安装附件，复制 **`local-dsh-multi-root-1.3.1.tgz`** 的下载链接。不要选择 GitHub 自动生成的 `Source code` 压缩包。
 2. 打开 DSH 的 **插件 → 添加插件**，粘贴下载链接并确认安装。如果只有源码，使用下方的方式二。
 3. 完全退出并重新启动 DSH。打开工作区菜单，确认出现 **编辑工作区**；在 **设置 → 多文件夹工作区** 中可以配置模型、编辑器和主题。
 
@@ -31,16 +31,16 @@ dsh plugin --profile desktop add "<安装包的完整 HTTPS 下载地址>"
 适用于尚未发布安装附件，或需要自行核对源码的情况。准备 Git、Node.js 和 npm。以下命令在已能运行 `dsh` 的 Bash 终端执行：
 
 ```sh
-git clone --branch v1.3.0 --depth 1 https://github.com/Lylingkite/dsh-multi-root-workspace.git
+git clone --branch v1.3.1 --depth 1 https://github.com/Lylingkite/dsh-multi-root-workspace.git
 cd dsh-multi-root-workspace
 npm pack
-dsh plugin --profile desktop add "file:$PWD/local-dsh-multi-root-1.3.0.tgz"
+dsh plugin --profile desktop add "file:$PWD/local-dsh-multi-root-1.3.1.tgz"
 ```
 
 如果已有本地源码，直接在对应版本的仓库根目录执行 `npm pack` 即可。安装时，路径必须能被**运行 DSH 的宿主**访问。例如，在 WSL 中打包、Windows 桌面端使用时，先将安装包复制到 Windows 目录，再从 Windows 的 DSH CLI 安装：
 
 ```sh
-dsh plugin --profile desktop add "file:D:/Plugins/local-dsh-multi-root-1.3.0.tgz"
+dsh plugin --profile desktop add "file:D:/Plugins/local-dsh-multi-root-1.3.1.tgz"
 ```
 
 安装包包含插件源码和配置，安装环境仍需能够解析插件依赖。若宿主提示版本不兼容，先核对 DSH 版本和插件依赖，不要强制跳过兼容检查。

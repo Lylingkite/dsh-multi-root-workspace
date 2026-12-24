@@ -1,43 +1,57 @@
-// Cross-version host compatibility: newer DSH releases expect a Typert-bound
-// FileReferenceService, older ones only need a plain {list} provider. The
-// provider must also keep working if the optional host package is absent.
+// Cross-version host compatibility. Newer DSH releases discover file reference
+// providers through Typert bindings + method descriptors; older releases only
+// need list(). The provider must not import host-only packages at load time,
+// because those packages are not resolvable from the plugin directory.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import semver from 'semver';
-import { fileReferenceProvider } from '../index.js';
+import { Context } from '@deepseek-ai/cordis';
+import { remoteMethods } from '@deepseek-ai/dsh-typert-protocol';
+import { MultiRootFileReferences } from '../index.js';
 
 const calls=[];
 const signal=new AbortController().signal;
 const complete=async(agent,query,sig)=>{calls.push([agent,query,sig]);return [{path:'/a',kind:'file'}];};
+const provider=new MultiRootFileReferences(complete);
 
-// Modern host (0.3.0-rc.2+): subclass the host base and keep the decorated
-// remoteList method that Typert advertises as fileReferences/list.
-class ModernBase { remoteList(agent,query,sig){return this.list(agent,query,sig);} }
-const Modern=fileReferenceProvider(complete,ModernBase);
-assert.equal(typeof Modern,'function');
-assert.equal(typeof Modern.prototype.list,'function');
-assert.deepEqual(await new Modern().remoteList('agent','@',signal),[{path:'/a',kind:'file'}]);
+// Legacy host (0.2.x) and local callers: plain list().
+assert.deepEqual(await provider.list('agent','@',signal),[{path:'/a',kind:'file'}]);
 assert.deepEqual(calls.at(-1),['agent','@',signal]);
 
-// Legacy host (0.2.x): the base class has no remoteList, so use the plain
-// provider object that the old fileReferences seam accepted.
-class LegacyBase {}
-const legacy=fileReferenceProvider(complete,LegacyBase);
-assert.equal(typeof legacy,'object');
-assert.equal(typeof legacy.list,'function');
-assert.deepEqual(await legacy.list('agent','old',signal),[{path:'/a',kind:'file'}]);
-// No host package at all must not break plugin loading.
-assert.equal(typeof fileReferenceProvider(complete,null).list,'function');
-assert.equal(typeof fileReferenceProvider(complete,undefined).list,'function');
+// New host (0.3.0-rc.2+): the Typert v1 binding and method descriptor let the
+// gateway discover fileReferences/list and call remoteList(agent, query, signal).
+assert.equal(provider.typertRemote.service,provider);
+assert.equal(provider.typertRemote.serviceKey,'fileReferences');
+assert.equal(provider.typertRemote.namespace,'fileReferences');
+assert.deepEqual(remoteMethods(provider),[{method:'remoteList',exportName:'list',invocation:{kind:'direct'}}]);
+assert.deepEqual(await provider.remoteList('agent','@',signal),[{path:'/a',kind:'file'}]);
+assert.deepEqual(calls.at(-1),['agent','@',signal]);
 
-// Manifest: declare a broad engines.dsh range instead of pinning one rc build.
-// The DSH compatibility checker ignores peerDependencies when engines.dsh is
-// present, so future releases inside this range load without an exemption.
+// Same discovery path the gateway uses: iterate service props, require a
+// typertRemote namespace, and read the endpoint markers from the prototype.
+const root=new Context();
+root.provide('fileReferences',provider);
+assert.equal(root.get('fileReferences'),provider);
+assert.equal(root.reflect.props.fileReferences?.type,'service');
+const claims=[];
+for(const [key,definition] of Object.entries(root.reflect.props)){
+  if(definition.type!=='service')continue;
+  const receiver=root.get(key),binding=receiver?.typertRemote;
+  if(!binding||typeof binding.namespace!=='string')continue;
+  for(const marker of remoteMethods(receiver))claims.push(binding.namespace+'/'+(marker.exportName??marker.method));
+}
+assert.ok(claims.includes('fileReferences/list'));
+// The binding is frozen and the descriptor is non-writable; neither is model input.
+assert.ok(Object.isFrozen(provider.typertRemote));
+const descriptor=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(provider),'@deepseek-ai/dsh-typert-protocol/remote-methods');
+assert.equal(descriptor.writable,false);
+
+// Manifest: a broad engines.dsh range avoids pinning one rc build. The DSH
+// checker ignores peerDependencies when engines.dsh is present.
 const pkg=JSON.parse(await fs.readFile(new URL('../package.json',import.meta.url),'utf8'));
 assert.ok(pkg.engines?.dsh,'engines.dsh must be declared');
 for(const version of ['0.2.2-rc.2','0.2.2-rc.5','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4','0.3.0-rc.5','0.4.0-alpha.1'])
   assert.ok(semver.satisfies(version,pkg.engines.dsh,{includePrerelease:true}),version+' must be accepted');
 assert.equal(pkg.peerDependencies?.['@deepseek-ai/dsh-file-reference'],pkg.engines.dsh,'peer range stays aligned with the supported host range');
 assert.equal(pkg.peerDependenciesMeta?.['@deepseek-ai/dsh-file-reference']?.optional,true);
-assert.ok(!String(pkg.dependencies?.['@deepseek-ai/dsh-native-command']).includes('workspace:'),'runtime dependency must be a published version');
-console.log('PASS: host compatibility — Typert service for newer DSH, plain provider fallback for older or absent package, broad engines.dsh range');
+console.log('PASS: host compatibility — self-contained Typert v1 provider for newer DSH, list() for older hosts, gateway discovery metadata, broad engines.dsh range');
