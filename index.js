@@ -1,4 +1,3 @@
-import { FileReferenceService } from '@deepseek-ai/dsh-file-reference';
 import {collectClues,createNoteQueue} from './note-queue.js';
 import {folderFacts} from './folder-facts.js';
 import { DEFAULT_NOTE_TURNS, MAX_NOTE_TURNS, noteTurnCount, eligibleNoteTurn, readNoteHistory } from './workspace-note-history.js';
@@ -20,6 +19,24 @@ import { documentationProjectId, planDocumentationProposal } from './documentati
 import { supplementFolders, computeHash, applyPatch, findBlock, mergeGenerated, assertWorkspaceGenerationTarget, scanManagedBlocks, workspaceProjectSections } from './documentation-patch.js';
 import { chatFolderReferences, collectChatDocuments, readHostChatDocuments } from './chat-document.js';
 import { storedRelations, relationSnapshot, changeRelation, formatWorkspaceRelations } from './workspace-relations.js';
+
+// DSH 0.3.0-rc.2+ exposes a Typert-bound FileReferenceService, while older
+// releases only need a plain fileReferences provider. Resolve the optional
+// host base class defensively so a missing/changed package never blocks load.
+let FileReferenceBase = null;
+try {
+  const reference = await import('@deepseek-ai/dsh-file-reference');
+  FileReferenceBase = reference?.FileReferenceService ?? reference?.default ?? null;
+} catch { /* no host file-reference package: use the plain provider below */ }
+
+export function fileReferenceProvider(complete, Base = null) {
+  if (typeof Base === 'function' && typeof Base.prototype?.remoteList === 'function') {
+    return class MultiRootFileReferences extends Base {
+      list(agent, query, signal) { return complete(agent, query, signal); }
+    };
+  }
+  return { list: complete };
+}
 const AUTO_KINDS = new Set(['role','relationship']);
 const FILE_REFERENCE_PROMPT = 'Tokens prefixed with @ are paths explicitly referenced by the user. Absolute paths identify host files or directories; relative paths resolve from the workspace root. A trailing slash marks a directory: list it when its contents matter. Read files when their contents are needed; a reference alone does not mean its contents have been read. Quoted @ paths may contain spaces. Adding workspace folders does not grant write permissions.';
 
@@ -1073,15 +1090,14 @@ export function apply(ctx, config = {}) {
     }
   }));
   ctx.provide('multiRootWorkspace', operations);
-  // The composer calls fileReferences/list through Typert. A plain object
-  // with list() works locally but has no remote binding or method metadata.
+  // Newer hosts call fileReferences/list through Typert and need the bound
+  // service subclass; older hosts accept a plain provider object.
   const complete = createCompletionQueue(operations.search, lifecycle.signal);
-  if (typeof ctx.plugin === 'function') {
-    ctx.plugin(class MultiRootFileReferences extends FileReferenceService {
-      list(agent, query, signal) { return complete(agent, query, signal); }
-    });
+  const referenceProvider = fileReferenceProvider(complete, FileReferenceBase);
+  if (typeof referenceProvider === 'function' && typeof ctx.plugin === 'function') {
+    ctx.plugin(referenceProvider);
   } else {
-    ctx.provide('fileReferences', { list: complete });
+    ctx.provide('fileReferences', referenceProvider);
   }
   ctx.effect(() => ctx.commands.register({
     name:'workspace-note',
